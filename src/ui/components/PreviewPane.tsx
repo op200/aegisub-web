@@ -3471,10 +3471,8 @@ export function PreviewPane({
 
   // 缩放框：外部 windowZoom 变化直接反映到显示值；用户输入存草稿
   const [zoomDraft, setZoomDraft] = useState<string | null>(null)
-  // 下拉列表开关（video_box.cpp wxComboBox 的 choices 弹出）；空间不足时向上弹
+  // 下拉列表开关（video_box.cpp wxComboBox 的 choices 弹出；popover 自动翻转/关闭）
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false)
-  const [zoomMenuUp, setZoomMenuUp] = useState(false)
-  const zoomComboRef = useRef<HTMLDivElement>(null)
   const zoomText = zoomDraft ?? `${Math.round(windowZoom * 1000) / 10}%`
 
   const commitZoom = (text = zoomText) => {
@@ -3484,25 +3482,9 @@ export function PreviewPane({
     onWindowZoomChange(Math.max(0.125, Math.min(3, value / 100)))
   }
 
-  const toggleZoomMenu = () => {
-    if (zoomMenuOpen) {
-      setZoomMenuOpen(false)
-      return
-    }
-    // 列表最高 260px；下方放不下时向上弹（wxComboBox 的屏幕边缘翻转）
-    const rect = zoomComboRef.current?.getBoundingClientRect()
-    setZoomMenuUp(rect ? window.innerHeight - rect.bottom < 264 : false)
-    setZoomMenuOpen(true)
-  }
-
-  useEffect(() => {
-    if (!zoomMenuOpen) return
-    const close = (event: PointerEvent) => {
-      if (!(event.target as HTMLElement).closest('.video-zoom-combo')) setZoomMenuOpen(false)
-    }
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [zoomMenuOpen])
+  // 用渲染期闭包值而非函数式更新：light dismiss 的 toggle 可能先/后于点击到达，
+  // 闭包值（点击时看到的开态）两种顺序下都能得到「关闭」
+  const toggleZoomMenu = () => setZoomMenuOpen(!zoomMenuOpen)
 
   const seek = (value: number) => {
     const clamped = Math.max(0, Math.min(durationMs || value, value))
@@ -4858,15 +4840,7 @@ export function PreviewPane({
     }
   }
 
-  useEffect(() => {
-    if (!contextMenu) return
-    const close = (event: PointerEvent) => {
-      const target = event.target as HTMLElement
-      if (!target.closest('.grid-context-menu')) setContextMenu(null)
-    }
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [contextMenu])
+  // 视频右键菜单的关闭（点击外部 / Esc）由 popover 的 light dismiss 处理，见 MenuPopup
 
   return (
     // 快捷键上下文挂面板根：源码 video_box 全箱属 Video 上下文——按钮/滑条聚焦时
@@ -5346,7 +5320,7 @@ export function PreviewPane({
           aria-label={tPlain('Time of this frame relative to start and end of current subs')}
           title={tPlain('Time of this frame relative to start and end of current subs')}
         />
-        <div className="video-zoom-combo" ref={zoomComboRef}>
+        <div className="video-zoom-combo">
           <input
             className="video-zoom"
             value={zoomText}
@@ -5375,9 +5349,16 @@ export function PreviewPane({
           </button>
           {zoomMenuOpen && (
             <div
-              className={`video-zoom-menu${zoomMenuUp ? ' up' : ''}`}
+              ref={(node) => {
+                if (node && !node.matches(':popover-open')) node.showPopover()
+              }}
+              className="video-zoom-menu"
               role="listbox"
               aria-label={tPlain('Zoom levels')}
+              popover="auto"
+              onToggle={(event) => {
+                if (event.newState === 'closed') setZoomMenuOpen(false)
+              }}
             >
               {Array.from({ length: 24 }, (_, index) => {
                 const value = (index + 1) * 0.125
@@ -5404,7 +5385,12 @@ export function PreviewPane({
       </div>
 
       {contextMenu && (
-        <MenuPopup x={contextMenu.x} y={contextMenu.y} label={tPlain('Video context menu')}>
+        <MenuPopup
+          x={contextMenu.x}
+          y={contextMenu.y}
+          label={tPlain('Video context menu')}
+          onClose={() => setContextMenu(null)}
+        >
           {getVideoContext().map((item, index) => {
             if (item.separator)
               return <div className="menu-separator" role="separator" key={`vsep-${index}`} />

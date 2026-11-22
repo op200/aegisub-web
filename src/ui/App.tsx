@@ -1,4 +1,4 @@
-import { Captions, X } from 'lucide-react'
+import { Captions } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 
@@ -154,9 +154,11 @@ import {
   AttachmentDialog,
   CharsetDialog,
   PasteOverDialog,
+  PromptDialog,
   ChoicePromptDialog,
   type ChoicePromptState,
   AutomationManagerDialog,
+  Dialog,
   DummyVideoDialog,
   ExportSubtitlesDialog,
   FontCollectorDialog,
@@ -175,7 +177,6 @@ import {
   TranslationDialog,
   VideoDetailsDialog,
   VideoOffsetNoticeDialog,
-  useEscapeClose,
   type ExportOptions,
   type FramerateFilterSettings,
   type SelectLinesSettings,
@@ -644,8 +645,6 @@ export function App() {
     null,
   )
   const [findMode, setFindMode] = useState<'find' | 'replace' | null>(null)
-  // 查找/替换弹窗 ESC 关闭（不响应点击外部关闭）
-  useEscapeClose(() => setFindMode(null), findMode !== null)
   // 查找/替换设置（dialog_search_replace.cpp：初值取 Tool/Search Replace/* 与 MRU 首项）
   const [findSettings, setFindSettings] = useState<SearchReplaceSettings>(() => {
     const mru = loadSearchMru()
@@ -885,6 +884,12 @@ export function App() {
     cancelling: boolean
   } | null>(null)
   const luaProgressCloseRef = useRef<(() => void) | null>(null)
+  // 宏 aegisub.dialog.save（桌面 wxFileDialog）的 <dialog> 文件名输入
+  const [saveFilePrompt, setSaveFilePrompt] = useState<{
+    title: string
+    initial: string
+    resolve: (value: string | null) => void
+  } | null>(null)
   const luaCancelledRef = useRef(false)
   // 导出过滤器的 Configure 结果（键 `${stateId}:${name}`；spec + 最后一次回读值）。
   // 对应桌面的 automation_settings 持久化（本版本不落盘，仅会话内缓存）
@@ -1642,11 +1647,11 @@ export function App() {
         ])
         return file ? [file.name] : null
       },
-      // 桌面弹 wxFileDialog 返回完整路径；web 用 prompt 取文件名（脚本无法据此写盘）
-      saveFileDialog: async ({ title, defaultFile }) => {
-        const name = window.prompt(title || 'Save', defaultFile)
-        return name?.trim() ? name.trim() : null
-      },
+      // 桌面弹 wxFileDialog 返回完整路径；web 用文件名输入对话框（脚本无法据此写盘）
+      saveFileDialog: ({ title, defaultFile }) =>
+        new Promise<string | null>((resolve) =>
+          setSaveFilePrompt({ title: title || 'Save', initial: defaultFile, resolve }),
+        ),
     }
   }
 
@@ -4370,29 +4375,19 @@ export function App() {
       )}
 
       {findMode && (
-        <div className="dialog-backdrop" role="presentation">
+        <Dialog
+          title={findMode === 'replace' ? tPlain('Replace') : tPlain('Find')}
+          modeless
+          onClose={() => setFindMode(null)}
+          className="find-dialog"
+        >
           <form
-            className="app-dialog find-dialog"
-            role="dialog"
-            aria-modal="true"
-            aria-label={findMode === 'replace' ? tPlain('Replace') : tPlain('Find')}
+            className="find-dialog-form"
             onSubmit={(event) => {
               event.preventDefault()
               void findNext()
             }}
           >
-            <header>
-              <strong>{findMode === 'replace' ? tPlain('Replace') : tPlain('Find')}</strong>
-              <button
-                type="button"
-                className="dialog-close"
-                onClick={() => setFindMode(null)}
-                title={tPlain('Close')}
-                aria-label={tPlain('Close')}
-              >
-                <X size={16} />
-              </button>
-            </header>
             <div className="find-dialog-body">
               <div className="find-dialog-top">
                 <div className="find-dialog-left">
@@ -4532,7 +4527,7 @@ export function App() {
               )}
             </div>
           </form>
-        </div>
+        </Dialog>
       )}
 
       {dialog === 'shift' && core && (
@@ -4877,6 +4872,22 @@ export function App() {
             const pending = luaDialog
             setLuaDialog(null)
             pending.resolve(response)
+          }}
+        />
+      )}
+      {saveFilePrompt && (
+        <PromptDialog
+          title={saveFilePrompt.title}
+          input
+          initialValue={saveFilePrompt.initial}
+          onConfirm={(name) => {
+            const trimmed = name.trim()
+            setSaveFilePrompt(null)
+            saveFilePrompt.resolve(trimmed ? trimmed : null)
+          }}
+          onClose={() => {
+            setSaveFilePrompt(null)
+            saveFilePrompt.resolve(null)
           }}
         />
       )}

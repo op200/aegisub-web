@@ -568,27 +568,7 @@ export function SubtitleGrid({
     return () => observer.disconnect()
   }, [])
 
-  useEffect(() => {
-    const close = (event: PointerEvent) => {
-      const target = event.target as HTMLElement
-      if (!target.closest('.grid-context-menu')) {
-        setContext(null)
-        setHeaderMenu(null)
-      }
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setContext(null)
-        setHeaderMenu(null)
-      }
-    }
-    window.addEventListener('pointerdown', close)
-    window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('pointerdown', close)
-      window.removeEventListener('keydown', onKeyDown)
-    }
-  }, [])
+  // 右键菜单的关闭（点击外部 / Esc）由 popover 的 light dismiss 处理，见 MenuPopup
 
   // 行高随 Subtitle/Grid/Font Size 变化（源码 UpdateStyle 时重算 lineHeight）
   const rowHeight = gridRowHeight()
@@ -1311,7 +1291,12 @@ export function SubtitleGrid({
       </div>
 
       {headerMenu && (
-        <MenuPopup x={headerMenu.x} y={headerMenu.y} label={tPlain('Show column')}>
+        <MenuPopup
+          x={headerMenu.x}
+          y={headerMenu.y}
+          label={tPlain('Show column')}
+          onClose={() => setHeaderMenu(null)}
+        >
           {GRID_COLUMNS.filter((column) => column.canHide).map((column) => (
             <button
               className="menu-item"
@@ -1328,7 +1313,12 @@ export function SubtitleGrid({
       )}
 
       {context && (
-        <MenuPopup x={context.x} y={context.y} label={tPlain('Grid context menu')}>
+        <MenuPopup
+          x={context.x}
+          y={context.y}
+          label={tPlain('Grid context menu')}
+          onClose={() => setContext(null)}
+        >
           {getGridContext().map((item, index) => {
             if (item.separator)
               return <div className="menu-separator" role="separator" key={`sep-${index}`} />

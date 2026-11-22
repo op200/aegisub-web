@@ -1293,15 +1293,7 @@ export function EditPanel({
     top: number
     right: boolean
   } | null>(null)
-  useEffect(() => {
-    if (!textMenu) return
-    const close = (event: PointerEvent) => {
-      const target = event.target as HTMLElement
-      if (!target.closest('.grid-context-menu')) setTextMenu(null)
-    }
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [textMenu])
+  // 文本右键菜单的关闭（点击外部 / Esc）由 popover 的 light dismiss 处理，见 MenuPopup
   // 关闭 App/Call Tips 时立即隐藏已显示的提示
   const optionsVersion = useOptionsVersion()
   useEffect(() => {
@@ -1828,8 +1820,7 @@ export function EditPanel({
     }
     const tip = calltipAt(element.value, element.selectionStart)
     const pre = highlightRef.current
-    const wrap = pre?.parentElement
-    if (!tip || !pre || !wrap) {
+    if (!tip || !pre) {
       setCalltip(null)
       return
     }
@@ -1838,13 +1829,12 @@ export function EditPanel({
       setCalltip(null)
       return
     }
-    const wrapRect = wrap.getBoundingClientRect()
-    const left = rect.left - wrapRect.left
+    // 视口坐标（calltip 是 popover，不受编辑框滚动容器裁剪）
     setCalltip({
       tip,
-      left,
-      top: rect.bottom - wrapRect.top + 2,
-      right: left > wrap.clientWidth - 280,
+      left: rect.left,
+      top: rect.bottom + 2,
+      right: rect.left > window.innerWidth - 280,
     })
   }
   // 源码 SubsTextEditCtrl（Scintilla）在文字下方空白处按下时把插入点钳到文档末尾；
@@ -2112,8 +2102,13 @@ export function EditPanel({
         />
         {calltip && (
           <div
+            ref={(node) => {
+              // manual popover：顶层显示，不参与 light dismiss（光标移动时才更新/消失）
+              if (node && !node.matches(':popover-open')) node.showPopover()
+            }}
             className="calltip"
             role="tooltip"
+            popover="manual"
             style={
               calltip.right
                 ? { right: 4, top: calltip.top }
@@ -2291,7 +2286,12 @@ export function EditPanel({
       )}
 
       {textMenu && (
-        <MenuPopup x={textMenu.x} y={textMenu.y} label={tPlain('Text editor menu')}>
+        <MenuPopup
+          x={textMenu.x}
+          y={textMenu.y}
+          label={tPlain('Text editor menu')}
+          onClose={() => setTextMenu(null)}
+        >
           {contextWord && (
             <>
               {canRemoveWord(contextWord.word) && (

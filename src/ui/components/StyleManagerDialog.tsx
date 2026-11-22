@@ -11,7 +11,7 @@ import {
   uniqueStyleName,
 } from '../../storage/styleCatalogStore'
 import { tPlain } from '../i18n'
-import { useEscapeClose } from './dialogs'
+import { Dialog, PromptDialog } from './dialogs'
 import { StyleEditorDialog } from './StyleEditorDialog'
 
 interface Props {
@@ -87,9 +87,8 @@ export function StyleManagerDialog({
   onReorder,
   hasReferences,
 }: Props) {
-  // ESC 关闭（嵌套 StyleEditor 后挂载于栈顶，先于主窗响应）
-  useEscapeClose(onClose)
   const [catalogs, setCatalogs] = useState<StyleCatalog[]>(loadStyleCatalogs)
+  const [newCatalog, setNewCatalog] = useState(false)
   const [catalogName, setCatalogName] = useState(catalogs[0]?.name ?? 'Default')
   const catalog = catalogs.find((item) => item.name === catalogName) ?? catalogs[0]
   const [storageSelected, setStorageSelected] = useState<string[]>([])
@@ -164,20 +163,14 @@ export function StyleManagerDialog({
     }
   }
   return (
-    <div className="dialog-backdrop">
-      <section
-        className="app-dialog style-manager-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={tPlain('Styles Manager')}
-      >
-        <header>
-          <strong>{tPlain('Styles Manager')}</strong>
-          <button className="dialog-close" onClick={onClose}>
-            ×
-          </button>
-        </header>
-        <div className="style-manager-body">
+    <Dialog
+      title={tPlain('Styles Manager')}
+      modeless
+      onClose={onClose}
+      className="style-manager-dialog"
+      footer={<button onClick={onClose}>{tPlain('Close')}</button>}
+    >
+      <div className="style-manager-body">
           <fieldset className="style-catalog">
             <legend>{tPlain('Catalog of available storages')}</legend>
             <select value={catalog.name} onChange={(e) => setCatalogName(e.target.value)}>
@@ -185,21 +178,7 @@ export function StyleManagerDialog({
                 <option key={item.name}>{item.name}</option>
               ))}
             </select>
-            <button
-              onClick={() => {
-                const name = prompt(tPlain('Catalog name'))
-                if (
-                  name?.trim() &&
-                  !catalogs.some((c) => c.name.toLowerCase() === name.trim().toLowerCase())
-                ) {
-                  const next = [...catalogs, { name: name.trim(), styles: [] }]
-                  saveCatalogs(next)
-                  setCatalogName(name.trim())
-                }
-              }}
-            >
-              {tPlain('New')}
-            </button>
+            <button onClick={() => setNewCatalog(true)}>{tPlain('New')}</button>
             <button
               disabled={catalogs.length <= 1}
               onClick={() => {
@@ -246,12 +225,8 @@ export function StyleManagerDialog({
             />
           </div>
         </div>
-        <footer>
-          <button onClick={onClose}>{tPlain('Close')}</button>
-        </footer>
-        {editor && (
-          <StyleEditorDialog
-            nested
+      {editor && (
+        <StyleEditorDialog
             style={editor.style}
             existing={editor.side === 'storage' ? catalog.styles : styles}
             originalId={editor.side === 'current' ? editorCurrent?.id : editor.originalId}
@@ -285,8 +260,25 @@ export function StyleManagerDialog({
             onClose={() => setEditor(null)}
           />
         )}
-      </section>
-    </div>
+      {newCatalog && (
+        <PromptDialog
+          title={tPlain('Catalog name')}
+          input
+          onConfirm={(name) => {
+            const trimmed = name.trim()
+            if (
+              !trimmed ||
+              catalogs.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())
+            )
+              return
+            const next = [...catalogs, { name: trimmed, styles: [] }]
+            saveCatalogs(next)
+            setCatalogName(trimmed)
+          }}
+          onClose={() => setNewCatalog(false)}
+        />
+      )}
+    </Dialog>
   )
 }
 

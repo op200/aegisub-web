@@ -27,7 +27,7 @@ import {
   type VfsDirEntry,
 } from '../../storage/vfs'
 import { tPlain } from '../i18n'
-import { Dialog } from './dialogs'
+import { Dialog, PromptDialog } from './dialogs'
 
 interface FileManagerDialogProps {
   onClose: () => void
@@ -67,7 +67,6 @@ export function FileManagerDialog({
   const [selected, setSelected] = useState<string | null>(null)
   const [status, setStatus] = useState('')
   const [prompt, setPrompt] = useState<PromptState | null>(null)
-  const [promptValue, setPromptValue] = useState('')
   const [editor, setEditor] = useState<{ path: string; text: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
 
@@ -111,7 +110,6 @@ export function FileManagerDialog({
   )
 
   const openPrompt = (next: PromptState) => {
-    setPromptValue(next.kind === 'input' ? next.initial : '')
     setPrompt(next)
   }
 
@@ -330,41 +328,18 @@ export function FileManagerDialog({
       </div>
 
       {prompt && (
-        <div className="fm-prompt-backdrop" role="presentation">
-          <div className="fm-prompt" role="dialog" aria-label={prompt.title}>
-            <strong>{prompt.title}</strong>
-            {prompt.kind === 'input' ? (
-              <input
-                autoFocus
-                value={promptValue}
-                onChange={(event) => setPromptValue(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') {
-                    prompt.onConfirm(promptValue)
-                    setPrompt(null)
-                  }
-                }}
-              />
-            ) : (
-              <p>{prompt.message}</p>
-            )}
-            <div className="fm-prompt-actions">
-              <button
-                className="dialog-button primary"
-                onClick={() => {
-                  if (prompt.kind === 'input') prompt.onConfirm(promptValue)
-                  else prompt.onConfirm()
-                  setPrompt(null)
-                }}
-              >
-                {tPlain('OK')}
-              </button>
-              <button className="dialog-button" onClick={() => setPrompt(null)}>
-                {tPlain('Cancel')}
-              </button>
-            </div>
-          </div>
-        </div>
+        <PromptDialog
+          title={prompt.title}
+          message={prompt.kind === 'confirm' ? prompt.message : undefined}
+          input={prompt.kind === 'input'}
+          initialValue={prompt.kind === 'input' ? prompt.initial : undefined}
+          confirmLabel={prompt.kind === 'input' ? prompt.confirmLabel : undefined}
+          onConfirm={(value) => {
+            if (prompt.kind === 'input') prompt.onConfirm(value)
+            else prompt.onConfirm()
+          }}
+          onClose={() => setPrompt(null)}
+        />
       )}
     </Dialog>
   )

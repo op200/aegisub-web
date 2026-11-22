@@ -430,15 +430,7 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
     }
   }
 
-  useEffect(() => {
-    if (!tagMenu) return
-    const close = (event: PointerEvent) => {
-      const target = event.target as HTMLElement
-      if (!target.closest('.grid-context-menu')) setTagMenu(null)
-    }
-    window.addEventListener('pointerdown', close)
-    return () => window.removeEventListener('pointerdown', close)
-  }, [tagMenu])
+  // 右键菜单的关闭（点击外部 / Esc）由 popover 的 light dismiss 处理，见 MenuPopup
 
   return (
     <div className="karaoke-bar" aria-label={tPlain('Karaoke timing')}>
@@ -493,7 +485,12 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
         <span className="karaoke-pending">{tPlain('Uncommitted — press Commit (Enter/G)')}</span>
       )}
       {tagMenu && (
-        <MenuPopup x={tagMenu.x} y={tagMenu.y} label={tPlain('Karaoke tag')}>
+        <MenuPopup
+          x={tagMenu.x}
+          y={tagMenu.y}
+          label={tPlain('Karaoke tag')}
+          onClose={() => setTagMenu(null)}
+        >
           {(['\\k', '\\kf', '\\ko'] as const).map((tag) => (
             <button
               className="menu-item"

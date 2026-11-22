@@ -43,17 +43,7 @@ export function MenuBar({
   const rootRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
-    const close = (event: PointerEvent) => {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        setOpenMenu(null)
-        setOpenSubmenu(null)
-      }
-    }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setOpenMenu(null)
-        setOpenSubmenu(null)
-      }
       if (!event.altKey || event.ctrlKey || event.shiftKey) return
       const menu = getAegisubMenus().find((item) => item.accessKey === event.key.toLowerCase())
       if (menu) {
@@ -62,12 +52,8 @@ export function MenuBar({
         setOpenSubmenu(null)
       }
     }
-    window.addEventListener('pointerdown', close)
     window.addEventListener('keydown', onKeyDown)
-    return () => {
-      window.removeEventListener('pointerdown', close)
-      window.removeEventListener('keydown', onKeyDown)
-    }
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
   const closeAll = () => {
@@ -240,7 +226,21 @@ export function MenuBar({
                 {menu.label}
               </button>
               {openMenu === menu.id && (
-                <div className="menu-popup" role="menu" aria-label={menu.label}>
+                <div
+                  ref={(node) => {
+                    // popover 挂载即显示；light dismiss / Esc 由浏览器处理，关闭后回写 React 状态
+                    if (node && !node.matches(':popover-open')) node.showPopover()
+                  }}
+                  className="menu-popup"
+                  role="menu"
+                  aria-label={menu.label}
+                  popover="auto"
+                  onToggle={(event) => {
+                    if (event.newState !== 'closed') return
+                    // 用函数式更新：light dismiss 的 toggle 可能晚于切换到另一个菜单的点击
+                    setOpenMenu((current) => (current === menu.id ? null : current))
+                  }}
+                >
                   {items.map((item, index) =>
                     renderItem(item, item.command ?? item.submenu?.id ?? `item-${index}`),
                   )}

@@ -19,7 +19,6 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { createPortal } from 'react-dom'
 
 import { luaBackendOptions } from '../../automation/luaBackend'
 import {
@@ -54,7 +53,7 @@ import {
 import { COMMANDS, shortcutFromKeyboardEvent, type ShortcutContext } from '../commands'
 import { tPlain } from '../i18n'
 import { ColorButton } from './ColorPickerDialog'
-import { Dialog } from './dialogs'
+import { Dialog, PromptDialog } from './dialogs'
 
 // ---------------------------------------------------------------------------
 // 页面数据定义（preferences.cpp 各页面函数的声明式版本）
@@ -1179,6 +1178,12 @@ export function PreferencesDialog({ onClose }: PreferencesDialogProps) {
   const [hotkeyFilter, setHotkeyFilter] = useState('')
   const [hotkeySort, setHotkeySort] = useState<HotkeySort | null>(null)
   const [capturing, setCapturing] = useState<number | null>(null)
+  /** window.confirm 的 <dialog> 替代：待确认动作（恢复默认） */
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string
+    message: string
+    onConfirm: () => void
+  } | null>(null)
 
   // 拖拽调整对话框大小（源码 wxDialog 的 wxRESIZE_BORDER；web 版额外持久化尺寸）
   const [dialogSize, setDialogSize] = useState<{ width: number; height: number } | null>(() => {
@@ -1186,7 +1191,7 @@ export function PreferencesDialog({ onClose }: PreferencesDialogProps) {
     const height = getOptionInt('Tool/Preferences/Dialog Height')
     return width > 0 && height > 0 ? { width, height } : null
   })
-  const dialogRef = useRef<HTMLElement>(null)
+  const dialogRef = useRef<HTMLDialogElement>(null)
   const resizeOrigin = useRef<{
     pointerX: number
     pointerY: number
@@ -1204,6 +1209,13 @@ export function PreferencesDialog({ onClose }: PreferencesDialogProps) {
       width: rect.width,
       height: rect.height,
     }
+    // 原生 <dialog> 靠 inset:0 + margin:auto 居中；拖拽缩放时改为固定左上角，
+    // 否则会围绕中心对称缩放，右下角手柄跟不上指针（wxDialog 是左上角固定）
+    element.style.position = 'fixed'
+    element.style.inset = 'auto'
+    element.style.margin = '0'
+    element.style.left = `${rect.left}px`
+    element.style.top = `${rect.top}px`
     event.currentTarget.setPointerCapture(event.pointerId)
     event.preventDefault()
   }
@@ -1265,18 +1277,18 @@ export function PreferencesDialog({ onClose }: PreferencesDialogProps) {
   }
 
   const restoreDefaults = () => {
-    if (
-      !window.confirm(
-        tPlain(
-          'Are you sure that you want to restore the defaults? All your settings will be overridden.',
-        ),
-      )
-    )
-      return
-    resetOptions(ALL_OPTION_NAMES)
-    resetHotkeys()
-    setPending(new Map())
-    setHotkeyRows(null)
+    setConfirmAction({
+      title: tPlain('Restore Defaults'),
+      message: tPlain(
+        'Are you sure that you want to restore the defaults? All your settings will be overridden.',
+      ),
+      onConfirm: () => {
+        resetOptions(ALL_OPTION_NAMES)
+        resetHotkeys()
+        setPending(new Map())
+        setHotkeyRows(null)
+      },
+    })
   }
 
   const showPage = (index: number) => {
@@ -1489,6 +1501,14 @@ export function PreferencesDialog({ onClose }: PreferencesDialogProps) {
         </nav>
         <div className="pref-body">{body}</div>
       </div>
+      {confirmAction && (
+        <PromptDialog
+          title={confirmAction.title}
+          message={confirmAction.message}
+          onConfirm={confirmAction.onConfirm}
+          onClose={() => setConfirmAction(null)}
+        />
+      )}
     </Dialog>
   )
 }
@@ -1528,12 +1548,6 @@ function CommandAutocomplete({
   const inputRef = useRef<HTMLInputElement>(null)
   const suggestRef = useRef<HTMLUListElement>(null)
   const [open, setOpen] = useState(false)
-  const [anchor, setAnchor] = useState<{
-    top: number
-    left: number
-    width: number
-    fontSize: string
-  } | null>(null)
   // 过滤用实际输入过的文本；预选值不能参与过滤，否则候选会塌缩成一项
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(-1)
@@ -1545,36 +1559,7 @@ function CommandAutocomplete({
     return COMMAND_NAMES.filter((name) => name.toLowerCase().includes(needle))
   }, [query])
 
-  const showList = () => {
-    const input = inputRef.current
-    const rect = input?.getBoundingClientRect()
-    if (!input || !rect) return
-    // 下拉字号与输入框一致（源码 wxTextCtrl::AutoComplete 列表沿用控件字体）
-    setAnchor({
-      top: rect.bottom,
-      left: rect.left,
-      width: rect.width,
-      fontSize: window.getComputedStyle(input).fontSize,
-    })
-    setOpen(true)
-  }
-
-  // 输入框随滚动/窗口变化会移位，直接收起（列表用 portal 以免被滚动容器裁剪）
-  useEffect(() => {
-    if (!open) return
-    const onScroll = (event: Event) => {
-      const target = event.target
-      if (target instanceof Node && suggestRef.current?.contains(target)) return
-      setOpen(false)
-    }
-    const onResize = () => setOpen(false)
-    window.addEventListener('scroll', onScroll, true)
-    window.addEventListener('resize', onResize)
-    return () => {
-      window.removeEventListener('scroll', onScroll, true)
-      window.removeEventListener('resize', onResize)
-    }
-  }, [open])
+  const showList = () => setOpen(true)
 
   const close = () => {
     setOpen(false)
@@ -1593,7 +1578,10 @@ function CommandAutocomplete({
     setQuery(value)
     setHighlight(-1)
     setPreview(null)
-    showList()
+    // 鼠标点击时 pointerdown 的 light dismiss 晚于 focus 触发，
+    // 在 focus 里 showPopover 会被同一次点击立即关闭；鼠标路径交给 onClick 打开。
+    // 键盘聚焦（Tab）没有 pointerdown，可安全地在这里展开。
+    if (inputRef.current?.matches(':focus-visible')) showList()
   }
 
   const handleChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1660,37 +1648,34 @@ function CommandAutocomplete({
         }}
         onKeyDown={handleKeyDown}
       />
-      {open &&
-        anchor &&
-        suggestions.length > 0 &&
-        createPortal(
-          <ul
-            ref={suggestRef}
-            className="pref-hotkey-suggest"
-            style={{
-              top: anchor.top,
-              left: anchor.left,
-              width: anchor.width,
-              fontSize: anchor.fontSize,
-            }}
-          >
-            {suggestions.map((name, index) => (
-              <li
-                key={name}
-                className={index === highlight ? 'active' : ''}
-                onMouseDown={(event) => {
-                  event.preventDefault()
-                  commit(name)
-                  inputRef.current?.focus()
-                }}
-                onMouseEnter={() => setHighlight(index)}
-              >
-                {name}
-              </li>
-            ))}
-          </ul>,
-          document.body,
-        )}
+      {open && suggestions.length > 0 && (
+        <ul
+          ref={(node) => {
+            suggestRef.current = node
+            if (node && !node.matches(':popover-open')) node.showPopover()
+          }}
+          className="pref-hotkey-suggest"
+          popover="auto"
+          onToggle={(event) => {
+            if (event.newState === 'closed') close()
+          }}
+        >
+          {suggestions.map((name, index) => (
+            <li
+              key={name}
+              className={index === highlight ? 'active' : ''}
+              onMouseDown={(event) => {
+                event.preventDefault()
+                commit(name)
+                inputRef.current?.focus()
+              }}
+              onMouseEnter={() => setHighlight(index)}
+            >
+              {name}
+            </li>
+          ))}
+        </ul>
+      )}
     </span>
   )
 }
@@ -2100,6 +2085,12 @@ function BrowserCachePage() {
     keyframes: { count: number; bytes: number }
   } | null>(null)
   const [error, setError] = useState('')
+  /** window.confirm 的 <dialog> 替代（删除数据库） */
+  const [confirmAction, setConfirmAction] = useState<{
+    title: string
+    message: string
+    onConfirm: () => void
+  } | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -2129,11 +2120,16 @@ function BrowserCachePage() {
   }, [refresh])
 
   const deleteDatabase = (name: string) => {
-    if (!window.confirm(`Delete IndexedDB database "${name}"? This cannot be undone.`)) return
-    const request = indexedDB.deleteDatabase(name)
-    request.onsuccess = () => void refresh()
-    request.onerror = () => void refresh()
-    request.onblocked = () => void refresh() // 应用仍持有连接：关闭页面后生效
+    setConfirmAction({
+      title: tPlain('Delete'),
+      message: `Delete IndexedDB database "${name}"? This cannot be undone.`,
+      onConfirm: () => {
+        const request = indexedDB.deleteDatabase(name)
+        request.onsuccess = () => void refresh()
+        request.onerror = () => void refresh()
+        request.onblocked = () => void refresh() // 应用仍持有连接：关闭页面后生效
+      },
+    })
   }
 
   const deleteCache = async (name: string) => {
@@ -2173,8 +2169,9 @@ function BrowserCachePage() {
   )
 
   return (
-    <div className="pref-browser-cache">
-      {error && (
+    <>
+      <div className="pref-browser-cache">
+        {error && (
         <p className="pref-note">
           {tPlain('Failed to inspect storage: ')}
           {error}
@@ -2262,6 +2259,15 @@ function BrowserCachePage() {
       </fieldset>
       {snapshot && storageAreaSection('localStorage', localStorage, snapshot.local)}
       {snapshot && storageAreaSection('sessionStorage', sessionStorage, snapshot.session)}
-    </div>
+      </div>
+      {confirmAction && (
+        <PromptDialog
+          title={confirmAction.title}
+          message={confirmAction.message}
+          onConfirm={confirmAction.onConfirm}
+          onClose={() => setConfirmAction(null)}
+        />
+      )}
+    </>
   )
 }

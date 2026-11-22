@@ -100,46 +100,14 @@ interface DialogProps {
   style?: React.CSSProperties
   /** 渲染在对话框根节点末尾的角标（首选项右下角的缩放手柄） */
   corner?: React.ReactNode
-  ref?: React.Ref<HTMLElement>
+  /** 非模态对话框（dialog_manager.h 的 modeless：Search/Replace、Styling Assistant、Style Manager） */
+  modeless?: boolean
+  /** 是否显示标题栏关闭按钮（wxMessageBox 没有关闭按钮） */
+  closable?: boolean
+  ref?: React.Ref<HTMLDialogElement>
 }
 
-// 弹窗 ESC 关闭栈：挂载顺序即层级顺序，仅栈顶弹窗响应 ESC（多级弹窗逐层关闭）。
-// 冒泡阶段监听——热键捕获（capture 阶段 stopPropagation）可优先拦截。
-type EscapeHandler = () => void
-const escapeStack: EscapeHandler[] = []
-let escapeListenerInstalled = false
-
-function ensureEscapeListener() {
-  if (escapeListenerInstalled) return
-  escapeListenerInstalled = true
-  window.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape' || event.defaultPrevented) return
-    const top = escapeStack[escapeStack.length - 1]
-    if (!top) return
-    event.preventDefault()
-    event.stopPropagation()
-    top()
-  })
-}
-
-/** 注册到 ESC 关闭栈；active=false 时不响应（如 findMode 为 null 时） */
-export function useEscapeClose(onClose: () => void, active = true) {
-  const ref = useRef(onClose)
-  useEffect(() => {
-    ref.current = onClose
-  })
-  useEffect(() => {
-    if (!active) return
-    ensureEscapeListener()
-    const handler = () => ref.current()
-    escapeStack.push(handler)
-    return () => {
-      const index = escapeStack.indexOf(handler)
-      if (index >= 0) escapeStack.splice(index, 1)
-    }
-  }, [active])
-}
-
+/** 原生 <dialog>：showModal 提供焦点圈闭 / 背景 inert / ESC 取消；show 为非模态（源码 modeless） */
 export function Dialog({
   title,
   onClose,
@@ -148,21 +116,62 @@ export function Dialog({
   className,
   style,
   corner,
+  modeless = false,
+  closable = true,
   ref,
 }: DialogProps) {
-  useEscapeClose(onClose)
+  const dialogRef = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current
+    if (!dialog) return
+    if (!dialog.open) {
+      if (modeless) {
+        dialog.show()
+        // show() 不像 showModal() 那样强制聚焦 autofocus 元素（源码对话框打开即聚焦主控件）
+        dialog.querySelector<HTMLElement>('[autofocus]')?.focus()
+      } else dialog.showModal()
+    }
+    return () => {
+      // close() 会把焦点还给打开前的元素；直接卸载 <dialog> 会让焦点落到 body，
+      // 导致嵌套模态框关闭后，外层非模态框的 Esc/键盘操作失效
+      if (dialog.open) dialog.close()
+    }
+  }, [modeless])
   return (
-    <div className="dialog-backdrop" role="presentation">
-      <section
-        ref={ref}
-        className={`app-dialog${className ? ` ${className}` : ''}`}
-        style={style}
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-      >
-        <header>
-          <strong>{title}</strong>
+    <dialog
+      ref={(node) => {
+        dialogRef.current = node
+        if (typeof ref === 'function') ref(node)
+        else if (ref) ref.current = node
+      }}
+      className={`app-dialog${modeless ? ' modeless' : ''}${className ? ` ${className}` : ''}`}
+      style={style}
+      aria-label={title}
+      onCancel={(event) => {
+        // cancel 会从嵌套的子对话框冒泡上来，只有目标就是本对话框时才关闭
+        if (event.target !== dialogRef.current) return
+        // 关闭一律经父组件卸载，保持 React 状态为唯一事实源
+        event.preventDefault()
+        onClose()
+      }}
+      onKeyDown={
+        // 非模态对话框没有原生 Esc 处理，且只应在对话框自身获得焦点时响应；
+        // 嵌套模态子对话框（如样式编辑器）的 Esc 由其自身原生 cancel 处理，不能再关闭本窗
+        modeless
+          ? (event) => {
+              if (event.key !== 'Escape' || event.defaultPrevented) return
+              const target = event.target
+              if (target instanceof Element && target.closest('dialog') !== dialogRef.current)
+                return
+              event.preventDefault()
+              onClose()
+            }
+          : undefined
+      }
+    >
+      <header>
+        <strong>{title}</strong>
+        {closable && (
           <button
             className="dialog-close"
             onClick={onClose}
@@ -171,12 +180,87 @@ export function Dialog({
           >
             <X size={16} />
           </button>
-        </header>
-        {children}
-        {footer && <footer>{footer}</footer>}
-        {corner}
-      </section>
-    </div>
+        )}
+      </header>
+      {children}
+      {footer && <footer>{footer}</footer>}
+      {corner}
+    </dialog>
+  )
+}
+
+/**
+ * wxTextEntryDialog / wxMessageBox 的 <dialog> 等价物，替代阻塞式 window.prompt / confirm。
+ * 始终模态（即使嵌在另一个对话框里也置于顶层）。
+ */
+export function PromptDialog({
+  title,
+  message,
+  initialValue,
+  confirmLabel,
+  input,
+  onConfirm,
+  onClose,
+}: {
+  title: string
+  message?: string
+  initialValue?: string
+  /** 确认按钮文字（缺省 OK） */
+  confirmLabel?: string
+  /** true = 带文本框（wxTextEntryDialog），false/缺省 = 确认框（wxMessageBox） */
+  input?: boolean
+  onConfirm: (value: string) => void
+  onClose: () => void
+}) {
+  const ref = useRef<HTMLDialogElement>(null)
+  const [value, setValue] = useState(initialValue ?? '')
+  useLayoutEffect(() => {
+    const dialog = ref.current
+    if (!dialog) return
+    if (!dialog.open) dialog.showModal()
+    return () => {
+      // 卸载前原生关闭：焦点回退到打开提示框前的控件（嵌套在首选项等对话框内时尤其重要）
+      if (dialog.open) dialog.close()
+    }
+  }, [])
+  const confirm = () => {
+    onConfirm(input ? value : '')
+    onClose()
+  }
+  return (
+    <dialog
+      ref={ref}
+      className="fm-prompt"
+      aria-label={title}
+      onCancel={(event) => {
+        event.preventDefault()
+        onClose()
+      }}
+    >
+      <strong>{title}</strong>
+      {input ? (
+        <input
+          autoFocus
+          value={value}
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key !== 'Enter') return
+            event.preventDefault()
+            confirm()
+          }}
+        />
+      ) : (
+        <p>{message}</p>
+      )}
+      <div className="fm-prompt-actions">
+        <button className="dialog-button primary" onClick={confirm}>
+          {confirmLabel ?? tPlain('OK')}
+        </button>
+        <button className="dialog-button" onClick={onClose}>
+          {tPlain('Cancel')}
+        </button>
+      </div>
+    </dialog>
   )
 }
 
@@ -1291,6 +1375,7 @@ export function StylingAssistantDialog({
   return (
     <Dialog
       title={tPlain('Styling Assistant')}
+      modeless
       onClose={onClose}
       footer={
         <>

@@ -167,6 +167,8 @@ button:disabled {
 }
 .menu-root {
   position: relative;
+  /* 每个菜单根限定自己的锚点名字，弹出菜单用 anchor positioning 贴住触发按钮 */
+  anchor-scope: --menu-popup;
 }
 .menu-trigger {
   height: 23px;
@@ -176,6 +178,7 @@ button:disabled {
   background: transparent;
   font-size: 12px;
   cursor: default;
+  anchor-name: --menu-popup;
 }
 .menu-trigger:hover,
 .menu-trigger.open {
@@ -193,16 +196,25 @@ button:disabled {
   text-overflow: ellipsis;
 }
 .menu-popup {
-  position: absolute;
-  top: 25px;
-  left: 0;
   width: max-content;
+  /* popover 的 UA overflow:auto 会裁掉右侧子菜单，顶层菜单必须可见溢出 */
+  overflow: visible;
   /* 原生菜单比例：9pt（12px）字体、约 20px 行高、宽度随内容（wxMSW） */
   font-size: 12px;
   padding: 3px;
   background: var(--control-raised);
   border: 1px solid var(--border-popup);
   box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.22);
+}
+/* 顶层菜单是 popover（顶层 + light dismiss + Esc），锚定在触发按钮左下（源码 wxMenu 位置） */
+.menu-root > .menu-popup {
+  position: fixed;
+  inset: auto;
+  margin: 2px 0 0;
+  position-anchor: --menu-popup;
+  top: anchor(bottom);
+  left: anchor(left);
+  position-try-fallbacks: flip-inline;
 }
 .menu-item {
   width: 100%;
@@ -712,6 +724,8 @@ button:disabled {
   flex: none;
   display: flex;
   align-items: center;
+  /* 全应用只有一个视频面板，锚点名字无需 scope；下拉框是其 popover 子元素 */
+  anchor-name: --zoom-menu;
 }
 .video-zoom-arrow {
   width: 14px;
@@ -730,13 +744,18 @@ button:disabled {
   background: var(--hover-bg);
 }
 .video-zoom-menu {
-  position: absolute;
-  top: 100%;
-  right: 0;
-  z-index: 60;
-  min-width: 100%;
+  /* popover：顶层 + light dismiss，锚定缩放框下方，空间不足时向上翻（wxComboBox） */
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  position-anchor: --zoom-menu;
+  top: anchor(bottom);
+  right: anchor(right);
+  position-try-fallbacks: flip-block;
+  min-width: anchor-size(width);
   max-height: 260px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 3px;
   background: var(--control-raised);
   border: 1px solid var(--border-popup);
@@ -753,11 +772,6 @@ button:disabled {
 }
 .video-zoom-menu::-webkit-scrollbar-thumb {
   background: var(--border-strong);
-}
-/* 下方空间不足：向上弹（wxComboBox 屏幕边缘翻转） */
-.video-zoom-menu.up {
-  top: auto;
-  bottom: 100%;
 }
 .video-zoom-option {
   display: block;
@@ -1304,7 +1318,10 @@ button:disabled {
   z-index: 1;
 }
 .calltip {
-  position: absolute;
+  /* popover（manual）：顶层渲染，视口坐标定位，不受编辑框裁剪 */
+  position: fixed;
+  inset: auto;
+  margin: 0;
   z-index: 4;
   max-width: 320px;
   padding: 2px 5px;
@@ -1630,6 +1647,9 @@ button:disabled {
 
 .grid-context-menu {
   position: fixed;
+  /* popover 的 UA inset/margin 需清掉，定位完全由 (x, y) 与尺寸钳制决定 */
+  inset: auto;
+  margin: 0;
   z-index: 120;
   min-width: 160px;
   font-size: 12px;
@@ -1638,6 +1658,7 @@ button:disabled {
   border: 1px solid var(--border-popup);
   box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.22);
   overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .grid-context-menu .menu-item {
   width: 100%;
@@ -1659,30 +1680,32 @@ button:disabled {
 }
 /* 文本编辑框右键菜单的二级子菜单（MenuPopup/MenuSub） */
 .grid-context-menu .menu-sub {
-  position: relative;
+  /* 子菜单用 manual popover 置于顶层：菜单本身可纵向滚动，嵌套绝对定位会被 overflow 裁掉 */
+  anchor-scope: --menu-sub;
 }
 .grid-context-menu .menu-sub > .menu-item {
   justify-content: space-between;
+}
+.grid-context-menu .menu-sub-label {
+  anchor-name: --menu-sub;
 }
 .grid-context-menu .menu-arrow {
   margin-left: auto;
   opacity: 0.75;
 }
 .grid-context-menu .menu-sub-popup {
-  display: none;
-  position: absolute;
-  top: -4px;
-  left: 100%;
+  position: fixed;
+  inset: auto;
+  margin: -4px 0 0;
+  position-anchor: --menu-sub;
+  top: anchor(top);
+  left: anchor(right);
+  position-try-fallbacks: flip-inline flip-block;
   min-width: 160px;
   padding: 3px;
   background: var(--control-raised);
   border: 1px solid var(--border-popup);
   box-shadow: 2px 3px 8px rgba(0, 0, 0, 0.22);
-  z-index: 2;
-}
-.grid-context-menu .menu-sub:hover > .menu-sub-popup,
-.grid-context-menu .menu-sub:focus-within > .menu-sub-popup {
-  display: block;
 }
 .grid-context-menu .menu-sub.disabled {
   opacity: 0.5;
@@ -1745,23 +1768,31 @@ button:disabled {
   }
 }
 
-.dialog-backdrop {
-  position: fixed;
-  z-index: 100;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  padding: 15px;
-  background: rgba(0, 0, 0, 0.28);
+/* 原生 <dialog> 模态/非模态壳（聚焦圈闭、背景 inert、::backdrop、Esc 取消由浏览器提供）。
+   作者样式的 display 会压过 UA 的 dialog:not([open]) 隐藏规则，需要显式补回 */
+dialog.app-dialog:not([open]),
+dialog.fm-prompt:not([open]) {
+  display: none;
 }
 .app-dialog {
-  position: relative;
+  /* UA dialog 默认 border/padding/margin 与配色需清掉；定位沿用 UA（模态 fixed / 非模态 absolute，
+     inset:0 + margin:auto 居中），故不设 position */
+  padding: 0;
   max-width: calc(100vw - 30px);
   max-height: calc(100dvh - 30px);
+  overflow: visible;
   display: grid;
+  color: var(--text);
   background: var(--dialog-bg);
   border: 1px solid var(--border-strong);
   box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+.app-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.28);
+}
+/* 非模态（源码 modeless）：无遮罩、不阻断主窗口，置于普通内容之上 */
+.app-dialog.modeless {
+  z-index: 100;
 }
 .app-dialog > header {
   height: 32px;
@@ -1889,22 +1920,19 @@ button:disabled {
   font-size: 12px;
   resize: none;
 }
-.fm-prompt-backdrop {
-  position: fixed;
-  inset: 0;
-  display: grid;
-  place-items: center;
-  background: rgba(0, 0, 0, 0.2);
-}
 .fm-prompt {
+  padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
   min-width: 260px;
-  padding: 12px;
+  color: var(--text);
   background: var(--dialog-bg);
   border: 1px solid var(--border-strong);
   font-size: 12px;
+}
+.fm-prompt::backdrop {
+  background: rgba(0, 0, 0, 0.2);
 }
 .fm-prompt-actions {
   display: flex;
@@ -1991,6 +2019,9 @@ button:disabled {
   align-items: center;
   gap: 6px;
   padding: 2px 6px;
+  /* 过滤器由 Automation 脚本提供，数量无上限：跳过视口外行的渲染/布局 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
 }
 .export-filter-row.is-selected {
   background: var(--blue-soft);
@@ -2089,9 +2120,6 @@ button:disabled {
 }
 .style-copy-buttons button {
   min-height: 32px;
-}
-.dialog-backdrop.nested {
-  z-index: 120;
 }
 .style-editor-dialog {
   width: min(820px, calc(100vw - 28px));
@@ -2254,6 +2282,9 @@ button:disabled {
   font-size: 13px;
   line-height: 1.25;
   text-overflow: ellipsis;
+  /* 系统字体列表可能上千项：跳过视口外行的渲染/布局 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 22px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -2864,11 +2895,9 @@ button:disabled {
     display: none;
   }
   .menu-popup {
-    position: fixed;
-    top: 30px;
-    left: 3px;
+    /* 竖屏沿用 anchor positioning 贴住触发按钮，仅限制宽度；不能再设 position/top/left
+       （会与 .menu-root > .menu-popup 的锚定冲突），也不能 overflow-x: auto（会裁掉右侧子菜单） */
     max-width: calc(100vw - 6px);
-    overflow-x: auto;
   }
   .toolbar {
     /* 窄屏完整显示全部工具栏按钮：分组换行而不是横向滚动/裁切 */
@@ -3339,6 +3368,9 @@ button:disabled {
   gap: 6px;
   padding: 2px 8px;
   border-bottom: 1px solid var(--surface);
+  /* 热键表可达数百行：跳过视口外行的渲染/布局 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 26px;
 }
 .pref-hotkey-row.invalid {
   background: var(--error-faint-bg);
@@ -3367,24 +3399,31 @@ button:disabled {
   flex: 1;
   min-width: 0;
 }
-/* 命令自动补全：输入框 + 自绘下拉（portal 到 body，避免被列表滚动容器裁剪） */
+/* 命令自动补全：输入框 + 自绘下拉（popover 顶层渲染，anchor positioning 对齐输入框） */
 .pref-hotkey-combo {
   display: flex;
   flex: 1;
   min-width: 0;
+  anchor-scope: --hotkey-suggest;
 }
 .pref-hotkey-combo input {
   width: 100%;
   min-width: 0;
+  anchor-name: --hotkey-suggest;
 }
 .pref-hotkey-suggest {
   position: fixed;
-  z-index: 1000;
+  inset: auto;
   margin: 0;
+  position-anchor: --hotkey-suggest;
+  top: anchor(bottom);
+  left: anchor(left);
+  width: anchor-size(width);
   padding: 0;
   list-style: none;
   max-height: 224px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   background: var(--surface-raised);
   border: 1px solid var(--border-strong);
   border-radius: 0;
@@ -3392,7 +3431,6 @@ button:disabled {
 }
 .pref-hotkey-suggest li {
   padding: 1px 5px;
-  /* 字号由组件按输入框 computed font-size 写入 ul（源码列表与输入框同字号） */
   line-height: 1.35;
   white-space: nowrap;
   overflow: hidden;
@@ -3687,6 +3725,7 @@ button:disabled {
 }
 .log-window-list {
   overflow-y: auto;
+  overscroll-behavior: contain;
   font-family: var(--mono, monospace);
   font-size: 11px;
   line-height: 1.6;
@@ -3701,6 +3740,9 @@ button:disabled {
   gap: 8px;
   padding: 0 8px;
   border-bottom: 1px solid var(--border-fainter);
+  /* 日志可累积数千行：跳过视口外行的渲染/布局 */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 18px;
 }
 .log-window-row.log-warning {
   background: var(--warning-faint-bg);

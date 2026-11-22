@@ -6,7 +6,7 @@ import { listFontFaces } from '../../storage/fontStore'
 import { assColorToCss } from '../color'
 import { tPlain } from '../i18n'
 import { ColorButton } from './ColorPickerDialog'
-import { useEscapeClose } from './dialogs'
+import { Dialog } from './dialogs'
 
 /**
  * Style Editor 对话框（dialog_style_editor.cpp 的 DialogStyleEditor）。
@@ -95,8 +95,6 @@ export interface StyleEditorDialogProps {
   onApply: (style: SubtitleStyle, rename: { from: string; to: string } | null) => void
   /** 源码 Apply(…, true)：关闭对话框 */
   onClose: () => void
-  /** 嵌套在样式管理器内 */
-  nested?: boolean
 }
 
 export function StyleEditorDialog({
@@ -108,10 +106,7 @@ export function StyleEditorDialog({
   hasReferences,
   onApply,
   onClose,
-  nested,
 }: StyleEditorDialogProps) {
-  // ESC 关闭（嵌套消息框后挂载，先于本窗响应）
-  useEscapeClose(onClose)
   const [draft, setDraft] = useState(() => structuredClone(style))
   /** 源码 work->name：已应用的样式名（改名判断基准） */
   const appliedNameRef = useRef(style.name)
@@ -225,16 +220,19 @@ export function StyleEditorDialog({
   )
 
   return (
-    <div className={`dialog-backdrop${nested ? ' nested' : ''}`}>
-      <section
-        className="app-dialog style-editor-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-label={tPlain('Style Editor')}
-      >
-        <header>
-          <strong>{tPlain('Style Editor')}</strong>
-        </header>
+    <Dialog
+      title={tPlain('Style Editor')}
+      onClose={onClose}
+      className="style-editor-dialog"
+      closable={false}
+      footer={
+        <>
+          <button onClick={() => apply(true, true)}>{tPlain('OK')}</button>
+          <button onClick={() => apply(false, true)}>{tPlain('Cancel')}</button>
+          <button onClick={() => apply(true, false)}>{tPlain('Apply')}</button>
+        </>
+      }
+    >
         <div className="style-editor-grid">
           {/* 左列：Style Name / Font / Colors / Margins + Alignment（源码 LeftSizer） */}
           <div className="style-editor-column">
@@ -441,12 +439,6 @@ export function StyleEditorDialog({
             </fieldset>
           </div>
         </div>
-        <footer>
-          <button onClick={() => apply(true, true)}>{tPlain('OK')}</button>
-          <button onClick={() => apply(false, true)}>{tPlain('Cancel')}</button>
-          <button onClick={() => apply(true, false)}>{tPlain('Apply')}</button>
-        </footer>
-      </section>
       {conflict && (
         <StyleMessageBox
           title={tPlain('Style name conflict')}
@@ -467,7 +459,7 @@ export function StyleEditorDialog({
           }}
         />
       )}
-    </div>
+    </Dialog>
   )
 }
 
@@ -483,30 +475,23 @@ function StyleMessageBox({
   buttons: MessageBoxAnswer[]
   onAnswer: (answer: MessageBoxAnswer) => void
 }) {
-  // ESC = 最后一个按钮（OK 框为关闭、询问框为 Cancel）
-  useEscapeClose(() => onAnswer(buttons[buttons.length - 1]))
   const label = (button: MessageBoxAnswer) =>
     tPlain(button === 'ok' ? 'OK' : button === 'yes' ? 'Yes' : button === 'no' ? 'No' : 'Cancel')
+  // ESC = 最后一个按钮（OK 框为关闭、询问框为 Cancel）
+  const dismiss = () => onAnswer(buttons[buttons.length - 1])
   return (
-    <div className="dialog-backdrop nested">
-      <section
-        className="app-dialog style-message-box"
-        role="alertdialog"
-        aria-modal="true"
-        aria-label={title}
-      >
-        <header>
-          <strong>{title}</strong>
-        </header>
-        <p className="style-message-body">{text}</p>
-        <footer>
-          {buttons.map((button) => (
-            <button key={button} onClick={() => onAnswer(button)}>
-              {label(button)}
-            </button>
-          ))}
-        </footer>
-      </section>
-    </div>
+    <Dialog
+      title={title}
+      onClose={dismiss}
+      className="style-message-box"
+      closable={false}
+      footer={buttons.map((button) => (
+        <button key={button} onClick={() => onAnswer(button)}>
+          {label(button)}
+        </button>
+      ))}
+    >
+      <p className="style-message-body">{text}</p>
+    </Dialog>
   )
 }
