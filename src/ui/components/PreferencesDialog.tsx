@@ -2172,93 +2172,93 @@ function BrowserCachePage() {
     <>
       <div className="pref-browser-cache">
         {error && (
-        <p className="pref-note">
-          {tPlain('Failed to inspect storage: ')}
-          {error}
-        </p>
-      )}
-      <fieldset className="pref-section">
-        <legend>{tPlain('Origin quota')}</legend>
-        <p className="pref-note">
-          {snapshot
-            ? `Used ${formatBytes(snapshot.usage ?? 0)} of ${formatBytes(snapshot.quota ?? 0)} (browser-managed quota for this origin).`
-            : tPlain('Measuring…')}
-        </p>
-        <p className="pref-note">
-          {tPlain('Local Font Access: ')}
-          {localFontsSupported ? tPlain('available') : tPlain('unavailable')}
-          {tPlain(
-            '. Imported font files are cached in the IndexedDB database "aegisub-web" (fonts store).',
-          )}
-        </p>
-      </fieldset>
-      <fieldset className="pref-section">
-        <legend>{tPlain('IndexedDB')}</legend>
-        {!snapshot ? (
-          <p className="pref-note">{tPlain('Measuring…')}</p>
-        ) : snapshot.databases.length === 0 ? (
-          <p className="pref-note">{tPlain('No databases.')}</p>
-        ) : (
-          snapshot.databases.map((database) => (
-            <div className="browser-cache-db" key={database.name}>
-              <div className="browser-cache-row">
-                <code className="browser-cache-name">
-                  {database.name} (v{database.version})
-                </code>
-                <span className="dialog-spacer" />
-                <button onClick={() => deleteDatabase(database.name)}>{tPlain('Delete')}</button>
-              </div>
-              {database.stores.map((store) => (
-                <div className="browser-cache-row browser-cache-row-sub" key={store.name}>
-                  <code className="browser-cache-name">{store.name}</code>
-                  <span className="browser-cache-size">
-                    {store.count} entries — {formatBytes(store.bytes)}
-                  </span>
-                </div>
-              ))}
-            </div>
-          ))
+          <p className="pref-note">
+            {tPlain('Failed to inspect storage: ')}
+            {error}
+          </p>
         )}
-      </fieldset>
-      <fieldset className="pref-section">
-        <legend>{tPlain('Keyframe cache')}</legend>
-        <p className="pref-note">
-          {tPlain(
-            'Cached keyframe lists (per video file), evicted by Provider/FFmpegSource/Cache/Files and Cache/Size like the desktop ffindex cache.',
-          )}
-        </p>
-        <div className="browser-cache-row">
-          <code className="browser-cache-name">keyframes</code>
-          <span className="browser-cache-size">
+        <fieldset className="pref-section">
+          <legend>{tPlain('Origin quota')}</legend>
+          <p className="pref-note">
             {snapshot
-              ? `${snapshot.keyframes.count} entries — ${formatBytes(snapshot.keyframes.bytes)}`
+              ? `Used ${formatBytes(snapshot.usage ?? 0)} of ${formatBytes(snapshot.quota ?? 0)} (browser-managed quota for this origin).`
               : tPlain('Measuring…')}
-          </span>
-          <span className="dialog-spacer" />
-          <button
-            disabled={!snapshot || snapshot.keyframes.count === 0}
-            onClick={() => void clearKeyframes()}
-          >
-            {tPlain('Clear')}
-          </button>
-        </div>
-      </fieldset>
-      <fieldset className="pref-section">
-        <legend>{tPlain('Cache storage')}</legend>
-        {!snapshot || snapshot.cacheNames.length === 0 ? (
-          <p className="pref-note">{snapshot ? tPlain('No caches.') : tPlain('Measuring…')}</p>
-        ) : (
-          snapshot.cacheNames.map((name) => (
-            <div className="browser-cache-row" key={name}>
-              <code className="browser-cache-name">{name}</code>
-              <span className="dialog-spacer" />
-              <button onClick={() => void deleteCache(name)}>{tPlain('Delete')}</button>
-            </div>
-          ))
-        )}
-      </fieldset>
-      {snapshot && storageAreaSection('localStorage', localStorage, snapshot.local)}
-      {snapshot && storageAreaSection('sessionStorage', sessionStorage, snapshot.session)}
+          </p>
+          <p className="pref-note">
+            {tPlain('Local Font Access: ')}
+            {localFontsSupported ? tPlain('available') : tPlain('unavailable')}
+            {tPlain(
+              '. Imported font files are cached in the IndexedDB database "aegisub-web" (fonts store).',
+            )}
+          </p>
+        </fieldset>
+        <fieldset className="pref-section">
+          <legend>{tPlain('IndexedDB')}</legend>
+          {!snapshot ? (
+            <p className="pref-note">{tPlain('Measuring…')}</p>
+          ) : snapshot.databases.length === 0 ? (
+            <p className="pref-note">{tPlain('No databases.')}</p>
+          ) : (
+            snapshot.databases.map((database) => (
+              <div className="browser-cache-db" key={database.name}>
+                <div className="browser-cache-row">
+                  <code className="browser-cache-name">
+                    {database.name} (v{database.version})
+                  </code>
+                  <span className="dialog-spacer" />
+                  <button onClick={() => deleteDatabase(database.name)}>{tPlain('Delete')}</button>
+                </div>
+                {database.stores.map((store) => (
+                  <div className="browser-cache-row browser-cache-row-sub" key={store.name}>
+                    <code className="browser-cache-name">{store.name}</code>
+                    <span className="browser-cache-size">
+                      {store.count} entries — {formatBytes(store.bytes)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ))
+          )}
+        </fieldset>
+        <fieldset className="pref-section">
+          <legend>{tPlain('Keyframe cache')}</legend>
+          <p className="pref-note">
+            {tPlain(
+              'Cached keyframe lists (per video file), evicted by Provider/FFmpegSource/Cache/Files and Cache/Size like the desktop ffindex cache.',
+            )}
+          </p>
+          <div className="browser-cache-row">
+            <code className="browser-cache-name">keyframes</code>
+            <span className="browser-cache-size">
+              {snapshot
+                ? `${snapshot.keyframes.count} entries — ${formatBytes(snapshot.keyframes.bytes)}`
+                : tPlain('Measuring…')}
+            </span>
+            <span className="dialog-spacer" />
+            <button
+              disabled={!snapshot || snapshot.keyframes.count === 0}
+              onClick={() => void clearKeyframes()}
+            >
+              {tPlain('Clear')}
+            </button>
+          </div>
+        </fieldset>
+        <fieldset className="pref-section">
+          <legend>{tPlain('Cache storage')}</legend>
+          {!snapshot || snapshot.cacheNames.length === 0 ? (
+            <p className="pref-note">{snapshot ? tPlain('No caches.') : tPlain('Measuring…')}</p>
+          ) : (
+            snapshot.cacheNames.map((name) => (
+              <div className="browser-cache-row" key={name}>
+                <code className="browser-cache-name">{name}</code>
+                <span className="dialog-spacer" />
+                <button onClick={() => void deleteCache(name)}>{tPlain('Delete')}</button>
+              </div>
+            ))
+          )}
+        </fieldset>
+        {snapshot && storageAreaSection('localStorage', localStorage, snapshot.local)}
+        {snapshot && storageAreaSection('sessionStorage', sessionStorage, snapshot.session)}
       </div>
       {confirmAction && (
         <PromptDialog

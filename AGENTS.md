@@ -7,3 +7,5 @@
 所有未完成计划写在 `./未完成计划.md` 中，该文件完全由 AI 操作，允许根据实际需求进行任意修改
 
 `scripts/` 下不要放 minified/调试产物（oxlint `.` 会扫出数百错误）
+
+每次改完代码后和提交 git 前，运行 Github Action (workflows) 同样的检查命令

@@ -233,212 +233,212 @@ export function StyleEditorDialog({
         </>
       }
     >
-        <div className="style-editor-grid">
-          {/* 左列：Style Name / Font / Colors / Margins + Alignment（源码 LeftSizer） */}
-          <div className="style-editor-column">
-            <fieldset>
-              <legend>{tPlain('Style Name')}</legend>
+      <div className="style-editor-grid">
+        {/* 左列：Style Name / Font / Colors / Margins + Alignment（源码 LeftSizer） */}
+        <div className="style-editor-column">
+          <fieldset>
+            <legend>{tPlain('Style Name')}</legend>
+            <input
+              title={tPlain('Style name')}
+              aria-label={tPlain('Style name')}
+              value={draft.name}
+              onChange={(event) => patch('name', event.target.value)}
+            />
+          </fieldset>
+          <fieldset>
+            <legend>{tPlain('Font')}</legend>
+            <div className="style-font-row">
               <input
-                title={tPlain('Style name')}
-                aria-label={tPlain('Style name')}
-                value={draft.name}
-                onChange={(event) => patch('name', event.target.value)}
+                list="style-editor-font-families"
+                title={tPlain('Font face')}
+                aria-label={tPlain('Font face')}
+                value={draft.fontName}
+                onChange={(event) => patch('fontName', event.target.value)}
               />
-            </fieldset>
-            <fieldset>
-              <legend>{tPlain('Font')}</legend>
-              <div className="style-font-row">
-                <input
-                  list="style-editor-font-families"
-                  title={tPlain('Font face')}
-                  aria-label={tPlain('Font face')}
-                  value={draft.fontName}
-                  onChange={(event) => patch('fontName', event.target.value)}
-                />
-                <input
-                  type="number"
-                  min={0}
-                  max={10000}
-                  step={1}
-                  title={tPlain('Font size')}
-                  aria-label={tPlain('Font size')}
-                  value={draft.fontSize}
-                  onChange={(event) => patch('fontSize', Number(event.target.value))}
-                />
-              </div>
-              <datalist id="style-editor-font-families">
-                {fontFamilies.map((family) => (
-                  <option key={family} value={family} />
-                ))}
-              </datalist>
-              <div className="style-checks">
-                {FONT_STYLES.map(([key, label]) => (
-                  <label key={key}>
-                    <input
-                      type="checkbox"
-                      checked={draft[key]}
-                      onChange={(event) => patch(key, event.target.checked)}
-                    />
-                    {tPlain(label)}
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <fieldset>
-              <legend>{tPlain('Colors')}</legend>
-              <div className="style-colors">
-                {COLORS.map(([key, label, tip]) => (
-                  <label key={key} className="style-color-field" title={tPlain(tip)}>
-                    {tPlain(label)}
-                    <ColorButton
-                      value={draft[key]}
-                      alpha
-                      title={tPlain(label)}
-                      onChange={(value) => patch(key, value)}
-                    />
-                  </label>
-                ))}
-              </div>
-            </fieldset>
-            <div className="style-margin-align">
-              <fieldset>
-                <legend>{tPlain('Margins')}</legend>
-                <div className="style-margins">
-                  {MARGINS.map(([key, label, tip]) => (
-                    <label key={key} title={tPlain(tip)}>
-                      {tPlain(label)}
-                      <input
-                        type="number"
-                        min={-9999}
-                        max={99999}
-                        value={draft[key]}
-                        onChange={(event) => patch(key, Number(event.target.value))}
-                      />
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              <fieldset>
-                <legend>{tPlain('Alignment')}</legend>
-                <div
-                  className="alignment-grid"
-                  title={tPlain('Alignment in screen, in numpad style')}
-                >
-                  {ALIGNMENTS.map((value) => (
-                    <button
-                      key={value}
-                      className={draft.alignment === value ? 'pressed' : ''}
-                      onClick={() => patch('alignment', value)}
-                    >
-                      {value}
-                    </button>
-                  ))}
-                </div>
-              </fieldset>
+              <input
+                type="number"
+                min={0}
+                max={10000}
+                step={1}
+                title={tPlain('Font size')}
+                aria-label={tPlain('Font size')}
+                value={draft.fontSize}
+                onChange={(event) => patch('fontSize', Number(event.target.value))}
+              />
             </div>
-          </div>
-          {/* 右列：Outline / Miscellaneous / Preview（源码 RightSizer） */}
-          <div className="style-editor-column">
+            <datalist id="style-editor-font-families">
+              {fontFamilies.map((family) => (
+                <option key={family} value={family} />
+              ))}
+            </datalist>
+            <div className="style-checks">
+              {FONT_STYLES.map(([key, label]) => (
+                <label key={key}>
+                  <input
+                    type="checkbox"
+                    checked={draft[key]}
+                    onChange={(event) => patch(key, event.target.checked)}
+                  />
+                  {tPlain(label)}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <fieldset>
+            <legend>{tPlain('Colors')}</legend>
+            <div className="style-colors">
+              {COLORS.map(([key, label, tip]) => (
+                <label key={key} className="style-color-field" title={tPlain(tip)}>
+                  {tPlain(label)}
+                  <ColorButton
+                    value={draft[key]}
+                    alpha
+                    title={tPlain(label)}
+                    onChange={(value) => patch(key, value)}
+                  />
+                </label>
+              ))}
+            </div>
+          </fieldset>
+          <div className="style-margin-align">
             <fieldset>
-              <legend>{tPlain('Outline')}</legend>
-              {numberField('outline', 'Outline:', 'Outline width, in pixels', 0, 1000, 0.1)}
-              {numberField('shadow', 'Shadow:', 'Shadow distance, in pixels', 0, 1000, 0.1)}
-              <label
-                title={tPlain('Whether to draw a normal outline or opaque boxes around the text')}
-              >
-                {tPlain('Border style:')}
-                <select
-                  value={draft.borderStyle}
-                  onChange={(event) => patch('borderStyle', Number(event.target.value))}
-                >
-                  {BORDER_STYLES.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {tPlain(label)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </fieldset>
-            <fieldset>
-              <legend>{tPlain('Miscellaneous')}</legend>
-              {numberField('scaleX', 'Scale X%:', 'Scale X, in percentage', 0, 10000, 1)}
-              {numberField('scaleY', 'Scale Y%:', 'Scale Y, in percentage', 0, 10000, 1)}
-              {numberField(
-                'angle',
-                'Rotation:',
-                'Angle to rotate in Z axis, in degrees',
-                -360,
-                360,
-                1,
-              )}
-              {numberField('spacing', 'Spacing:', 'Character spacing, in pixels', 0, 1000, 0.1)}
-              <label
-                title={tPlain(
-                  "Encoding, only useful in unicode if the font doesn't have the proper unicode mapping",
-                )}
-              >
-                {tPlain('Encoding:')}
-                <select
-                  value={draft.encoding}
-                  onChange={(event) => patch('encoding', Number(event.target.value))}
-                >
-                  {ENCODINGS.map(([value, label]) => (
-                    <option key={value} value={value}>
-                      {`${value} - ${tPlain(label)}`}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </fieldset>
-            <fieldset className="style-preview">
-              <legend>{tPlain('Preview')}</legend>
-              <div
-                className="style-preview-box"
-                title={tPlain('Preview of current style')}
-                style={{ background: previewBg }}
-              >
-                <span
-                  style={{
-                    fontFamily: draft.fontName,
-                    fontSize: Math.min(48, draft.fontSize),
-                    fontWeight: draft.bold ? 'bold' : 'normal',
-                    fontStyle: draft.italic ? 'italic' : 'normal',
-                    textDecoration:
-                      `${draft.underline ? 'underline ' : ''}${draft.strikeout ? 'line-through' : ''}`.trim() ||
-                      'none',
-                    letterSpacing: `${draft.spacing}px`,
-                    color: assColorToCss(draft.primaryColor),
-                    WebkitTextStroke: `${draft.outline}px ${assColorToCss(draft.outlineColor)}`,
-                    textShadow: `${draft.shadow}px ${draft.shadow}px 0 ${assColorToCss(draft.backColor)}`,
-                    whiteSpace: 'pre-line',
-                    textAlign: 'center',
-                  }}
-                >
-                  {previewText.replace(/\\N/g, '\n')}
-                </span>
+              <legend>{tPlain('Margins')}</legend>
+              <div className="style-margins">
+                {MARGINS.map(([key, label, tip]) => (
+                  <label key={key} title={tPlain(tip)}>
+                    {tPlain(label)}
+                    <input
+                      type="number"
+                      min={-9999}
+                      max={99999}
+                      value={draft[key]}
+                      onChange={(event) => patch(key, Number(event.target.value))}
+                    />
+                  </label>
+                ))}
               </div>
-              <div className="style-preview-controls">
-                <input
-                  value={previewText}
-                  title={tPlain('Text to be used for the preview')}
-                  aria-label={tPlain('Preview text')}
-                  onChange={(event) => setPreviewText(event.target.value)}
-                />
-                <ColorButton
-                  format="css"
-                  alpha={false}
-                  title={tPlain('Color of preview background')}
-                  value={previewBg}
-                  onChange={(value) => {
-                    setPreviewBg(value)
-                    // 源码 OnPreviewColourChange：即时 OPT_SET
-                    setOption('Colour/Style Editor/Background/Preview', value)
-                  }}
-                />
+            </fieldset>
+            <fieldset>
+              <legend>{tPlain('Alignment')}</legend>
+              <div
+                className="alignment-grid"
+                title={tPlain('Alignment in screen, in numpad style')}
+              >
+                {ALIGNMENTS.map((value) => (
+                  <button
+                    key={value}
+                    className={draft.alignment === value ? 'pressed' : ''}
+                    onClick={() => patch('alignment', value)}
+                  >
+                    {value}
+                  </button>
+                ))}
               </div>
             </fieldset>
           </div>
         </div>
+        {/* 右列：Outline / Miscellaneous / Preview（源码 RightSizer） */}
+        <div className="style-editor-column">
+          <fieldset>
+            <legend>{tPlain('Outline')}</legend>
+            {numberField('outline', 'Outline:', 'Outline width, in pixels', 0, 1000, 0.1)}
+            {numberField('shadow', 'Shadow:', 'Shadow distance, in pixels', 0, 1000, 0.1)}
+            <label
+              title={tPlain('Whether to draw a normal outline or opaque boxes around the text')}
+            >
+              {tPlain('Border style:')}
+              <select
+                value={draft.borderStyle}
+                onChange={(event) => patch('borderStyle', Number(event.target.value))}
+              >
+                {BORDER_STYLES.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {tPlain(label)}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </fieldset>
+          <fieldset>
+            <legend>{tPlain('Miscellaneous')}</legend>
+            {numberField('scaleX', 'Scale X%:', 'Scale X, in percentage', 0, 10000, 1)}
+            {numberField('scaleY', 'Scale Y%:', 'Scale Y, in percentage', 0, 10000, 1)}
+            {numberField(
+              'angle',
+              'Rotation:',
+              'Angle to rotate in Z axis, in degrees',
+              -360,
+              360,
+              1,
+            )}
+            {numberField('spacing', 'Spacing:', 'Character spacing, in pixels', 0, 1000, 0.1)}
+            <label
+              title={tPlain(
+                "Encoding, only useful in unicode if the font doesn't have the proper unicode mapping",
+              )}
+            >
+              {tPlain('Encoding:')}
+              <select
+                value={draft.encoding}
+                onChange={(event) => patch('encoding', Number(event.target.value))}
+              >
+                {ENCODINGS.map(([value, label]) => (
+                  <option key={value} value={value}>
+                    {`${value} - ${tPlain(label)}`}
+                  </option>
+                ))}
+              </select>
+            </label>
+          </fieldset>
+          <fieldset className="style-preview">
+            <legend>{tPlain('Preview')}</legend>
+            <div
+              className="style-preview-box"
+              title={tPlain('Preview of current style')}
+              style={{ background: previewBg }}
+            >
+              <span
+                style={{
+                  fontFamily: draft.fontName,
+                  fontSize: Math.min(48, draft.fontSize),
+                  fontWeight: draft.bold ? 'bold' : 'normal',
+                  fontStyle: draft.italic ? 'italic' : 'normal',
+                  textDecoration:
+                    `${draft.underline ? 'underline ' : ''}${draft.strikeout ? 'line-through' : ''}`.trim() ||
+                    'none',
+                  letterSpacing: `${draft.spacing}px`,
+                  color: assColorToCss(draft.primaryColor),
+                  WebkitTextStroke: `${draft.outline}px ${assColorToCss(draft.outlineColor)}`,
+                  textShadow: `${draft.shadow}px ${draft.shadow}px 0 ${assColorToCss(draft.backColor)}`,
+                  whiteSpace: 'pre-line',
+                  textAlign: 'center',
+                }}
+              >
+                {previewText.replace(/\\N/g, '\n')}
+              </span>
+            </div>
+            <div className="style-preview-controls">
+              <input
+                value={previewText}
+                title={tPlain('Text to be used for the preview')}
+                aria-label={tPlain('Preview text')}
+                onChange={(event) => setPreviewText(event.target.value)}
+              />
+              <ColorButton
+                format="css"
+                alpha={false}
+                title={tPlain('Color of preview background')}
+                value={previewBg}
+                onChange={(value) => {
+                  setPreviewBg(value)
+                  // 源码 OnPreviewColourChange：即时 OPT_SET
+                  setOption('Colour/Style Editor/Background/Preview', value)
+                }}
+              />
+            </div>
+          </fieldset>
+        </div>
+      </div>
       {conflict && (
         <StyleMessageBox
           title={tPlain('Style name conflict')}

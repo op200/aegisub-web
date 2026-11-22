@@ -171,105 +171,102 @@ export function StyleManagerDialog({
       footer={<button onClick={onClose}>{tPlain('Close')}</button>}
     >
       <div className="style-manager-body">
-          <fieldset className="style-catalog">
-            <legend>{tPlain('Catalog of available storages')}</legend>
-            <select value={catalog.name} onChange={(e) => setCatalogName(e.target.value)}>
-              {catalogs.map((item) => (
-                <option key={item.name}>{item.name}</option>
-              ))}
-            </select>
-            <button onClick={() => setNewCatalog(true)}>{tPlain('New')}</button>
-            <button
-              disabled={catalogs.length <= 1}
-              onClick={() => {
-                const next = catalogs.filter((c) => c.name !== catalog.name)
-                saveCatalogs(next)
-                setCatalogName(next[0].name)
-              }}
-            >
-              {tPlain('Delete')}
+        <fieldset className="style-catalog">
+          <legend>{tPlain('Catalog of available storages')}</legend>
+          <select value={catalog.name} onChange={(e) => setCatalogName(e.target.value)}>
+            {catalogs.map((item) => (
+              <option key={item.name}>{item.name}</option>
+            ))}
+          </select>
+          <button onClick={() => setNewCatalog(true)}>{tPlain('New')}</button>
+          <button
+            disabled={catalogs.length <= 1}
+            onClick={() => {
+              const next = catalogs.filter((c) => c.name !== catalog.name)
+              saveCatalogs(next)
+              setCatalogName(next[0].name)
+            }}
+          >
+            {tPlain('Delete')}
+          </button>
+        </fieldset>
+        <div className="style-manager-columns">
+          <StyleList
+            title={tPlain('Storage')}
+            styles={catalog.styles}
+            selected={storageSelected}
+            onSelect={setStorageSelected}
+            onEdit={() => openEdit('storage')}
+            onNew={() => openNew('storage')}
+            onCopy={() => openCopy('storage')}
+            onDelete={() =>
+              updateCatalogStyles(catalog.styles.filter((s) => !storageSelected.includes(s.id)))
+            }
+            onMove={(mode) => updateCatalogStyles(reorder(catalog.styles, storageSelected, mode))}
+          />
+          <div className="style-copy-buttons">
+            <button disabled={!storageSelected.length} onClick={() => copyAcross('storage')}>
+              {tPlain('Copy to current script →')}
             </button>
-          </fieldset>
-          <div className="style-manager-columns">
-            <StyleList
-              title={tPlain('Storage')}
-              styles={catalog.styles}
-              selected={storageSelected}
-              onSelect={setStorageSelected}
-              onEdit={() => openEdit('storage')}
-              onNew={() => openNew('storage')}
-              onCopy={() => openCopy('storage')}
-              onDelete={() =>
-                updateCatalogStyles(catalog.styles.filter((s) => !storageSelected.includes(s.id)))
-              }
-              onMove={(mode) => updateCatalogStyles(reorder(catalog.styles, storageSelected, mode))}
-            />
-            <div className="style-copy-buttons">
-              <button disabled={!storageSelected.length} onClick={() => copyAcross('storage')}>
-                {tPlain('Copy to current script →')}
-              </button>
-              <button disabled={!currentSelected.length} onClick={() => copyAcross('current')}>
-                {tPlain('← Copy to storage')}
-              </button>
-            </div>
-            <StyleList
-              title={tPlain('Current script')}
-              styles={styles}
-              selected={currentSelected}
-              onSelect={setCurrentSelected}
-              onEdit={() => openEdit('current')}
-              onNew={() => openNew('current')}
-              onCopy={() => openCopy('current')}
-              onDelete={() => onDelete(currentSelected)}
-              onMove={(mode) => onReorder(reorder(styles, currentSelected, mode).map((s) => s.id))}
-            />
+            <button disabled={!currentSelected.length} onClick={() => copyAcross('current')}>
+              {tPlain('← Copy to storage')}
+            </button>
           </div>
+          <StyleList
+            title={tPlain('Current script')}
+            styles={styles}
+            selected={currentSelected}
+            onSelect={setCurrentSelected}
+            onEdit={() => openEdit('current')}
+            onNew={() => openNew('current')}
+            onCopy={() => openCopy('current')}
+            onDelete={() => onDelete(currentSelected)}
+            onMove={(mode) => onReorder(reorder(styles, currentSelected, mode).map((s) => s.id))}
+          />
         </div>
+      </div>
       {editor && (
         <StyleEditorDialog
-            style={editor.style}
-            existing={editor.side === 'storage' ? catalog.styles : styles}
-            originalId={editor.side === 'current' ? editorCurrent?.id : editor.originalId}
-            storage={editor.side === 'storage'}
-            hasReferences={hasReferences}
-            onApply={(style, rename) => {
-              if (editor.side === 'storage') {
-                // 源码 store->push_back 接管同一对象：新建后身份即为该样式
-                updateCatalogStyles(
-                  editor.originalId
-                    ? catalog.styles.map((item) =>
-                        item.id === editor.originalId ? { ...style, id: item.id } : item,
-                      )
-                    : [...catalog.styles, style],
-                )
-                setEditor((current) =>
-                  current
-                    ? { ...current, style, originalId: current.originalId ?? style.id }
-                    : current,
-                )
-              } else if (editor.originalId) {
-                // 用解析到的最新 id 提交（WASM 核心改名后 id 随样式名变化）
-                const target = editorCurrent ?? styles.find((item) => item.id === editor.originalId)
-                if (target) onUpdate(target.id, style, undefined, rename)
-                setEditor((current) => (current ? { ...current, style } : current))
-              } else {
-                onAdd(style)
-                setEditor((current) => (current ? { ...current, style } : current))
-              }
-            }}
-            onClose={() => setEditor(null)}
-          />
-        )}
+          style={editor.style}
+          existing={editor.side === 'storage' ? catalog.styles : styles}
+          originalId={editor.side === 'current' ? editorCurrent?.id : editor.originalId}
+          storage={editor.side === 'storage'}
+          hasReferences={hasReferences}
+          onApply={(style, rename) => {
+            if (editor.side === 'storage') {
+              // 源码 store->push_back 接管同一对象：新建后身份即为该样式
+              updateCatalogStyles(
+                editor.originalId
+                  ? catalog.styles.map((item) =>
+                      item.id === editor.originalId ? { ...style, id: item.id } : item,
+                    )
+                  : [...catalog.styles, style],
+              )
+              setEditor((current) =>
+                current
+                  ? { ...current, style, originalId: current.originalId ?? style.id }
+                  : current,
+              )
+            } else if (editor.originalId) {
+              // 用解析到的最新 id 提交（WASM 核心改名后 id 随样式名变化）
+              const target = editorCurrent ?? styles.find((item) => item.id === editor.originalId)
+              if (target) onUpdate(target.id, style, undefined, rename)
+              setEditor((current) => (current ? { ...current, style } : current))
+            } else {
+              onAdd(style)
+              setEditor((current) => (current ? { ...current, style } : current))
+            }
+          }}
+          onClose={() => setEditor(null)}
+        />
+      )}
       {newCatalog && (
         <PromptDialog
           title={tPlain('Catalog name')}
           input
           onConfirm={(name) => {
             const trimmed = name.trim()
-            if (
-              !trimmed ||
-              catalogs.some((c) => c.name.toLowerCase() === trimmed.toLowerCase())
-            )
+            if (!trimmed || catalogs.some((c) => c.name.toLowerCase() === trimmed.toLowerCase()))
               return
             const next = [...catalogs, { name: trimmed, styles: [] }]
             saveCatalogs(next)
