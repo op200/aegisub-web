@@ -1942,8 +1942,11 @@ export function PreviewPane({
     setWcMode(false)
     setWcError(null)
     setNativeFallback(false)
-    wcFailureReasonRef.current = null
   }
+  useEffect(() => {
+    wcFailureReasonRef.current = null
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- media 仅作复位触发
+  }, [media])
   const wcCanvasRef = useRef<HTMLCanvasElement>(null)
   const wcSourceRef = useRef<WebCodecsVideoSource | null>(null)
   // 视频色彩层：把 <video>/WebCodecs 画布按 YCbCr Matrix 校正后重绘（见 media/videoColor.ts）
@@ -2050,8 +2053,10 @@ export function PreviewPane({
   // 高频 pointermove（可达数百 Hz）——逐个排队会让松开鼠标后画面按队列把中间位置
   // 慢慢回放；中间目标一律丢弃，仅最终位置生效（源码异步渲染同样丢弃中间结果）
   const dragCommitRef = useRef<SerialLatest<[() => unknown]> | null>(null)
-  if (!dragCommitRef.current)
-    dragCommitRef.current = serialLatest((commit: () => unknown) => commit())
+
+  useEffect(() => {
+    dragCommitRef.current ??= serialLatest((commit: () => unknown) => commit())
+  })
   const scheduleDragCommit = (commit: () => unknown) => dragCommitRef.current!(commit)
   const flushDragCommit = () => dragCommitRef.current!.flush()
   // 视觉工具拖拽的 amend 状态（源码 VisualTool::commit_id）：按下时置 false（本次拖拽的首个
@@ -2346,6 +2351,7 @@ export function PreviewPane({
     return () => stage.removeEventListener('wheel', onWheel)
   }, [panBy, zoomContentAt])
 
+  /* oxlint-disable react/memo-dependencies, react-hooks/exhaustive-deps -- 依赖表见下：mediaRect 等几何辅助函数每轮重建，不入依赖 */
   const renderOverlay = useCallback(() => {
     const stage = stageRef.current
     const canvas = canvasRef.current
@@ -3112,7 +3118,6 @@ export function PreviewPane({
       }
     }
     // optionsVersion 并非直接读取：Preferences 配色提交后强制 renderOverlay 重建重绘
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
   }, [
     currentTimeMs,
     document,
@@ -3128,6 +3133,7 @@ export function PreviewPane({
     pan,
     contentZoom,
   ])
+  /* oxlint-enable react/memo-dependencies, react-hooks/exhaustive-deps */
 
   // 十字工具随鼠标移动实时重绘（visual_tool_cross.cpp 每次鼠标事件后 Render），
   // rAF 合流避免高频 pointermove 全量重绘
@@ -3162,6 +3168,7 @@ export function PreviewPane({
     const host = zoomStageRef.current
     if (!host) return
     let cancelled = false
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- document 经 setTrack 增量同步，不触发重建
     createAssRenderer(host, exportAss(document))
       .then((renderer) => {
         if (cancelled) {
@@ -3185,9 +3192,7 @@ export function PreviewPane({
       assRendererRef.current = null
       setAssRenderer(null)
     }
-    // document 经下方 setTrack 增量同步，不触发重建；
-    // localFontsEpoch：本地字体授权后重建实例，libass 用新权限重新匹配字体
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 实例只随本地字体授权重建
   }, [localFontsEpoch])
 
   // 文档变化 → 替换 libass track：视觉工具拖拽中走 flushNow 即时渲染（源码每次
@@ -3211,7 +3216,9 @@ export function PreviewPane({
     media,
     intrinsicWidth,
     intrinsicHeight,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 缩放改变 canvas 盒，需触发重绘
     windowZoom,
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 同上（内容缩放）
     contentZoom,
     hasVideo,
   ])
@@ -3246,6 +3253,7 @@ export function PreviewPane({
 
   // WebCodecs 源：暂停状态跟随外部时间（音频栏拖动等）；播放中由源自己上报
   useEffect(() => {
+    if (playing) return
     const source = wcSourceRef.current
     if (source && !source.playing && Math.abs(source.currentTime - currentTimeMs) > 60)
       source.seek(currentTimeMs)
@@ -3274,8 +3282,9 @@ export function PreviewPane({
     videoSeekRef.current = null
     firstFrameOffsetSecRef.current = 0
     // 旧通道的失败提示随通道切换失效（提示已挪到舞台层，切到可用通道后必须消失）
-    // oxlint-disable-next-line react/set-state-in-effect
+    // oxlint-disable-next-line react/set-state-in-effect -- 通道/媒体切换时清除旧错误提示
     setWcError(null)
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 媒体/通道切换仅作销毁触发
   }, [media, wcActive])
 
   useEffect(() => {
@@ -3365,7 +3374,6 @@ export function PreviewPane({
   // 立即按新矩阵重新出图。Web 端在 RGB 域做等效校正并把画面改由自己的 canvas 呈现
   // （绕过 Chrome 对 <video> 的直通色彩管理；见 media/videoColor.ts）。
   const videoHeaderMatrix = document.scriptInfo['YCbCr Matrix'] ?? ''
-  const colorTransformKey = `${videoColorspace.matrix}|${videoColorspace.range}|${videoHeaderMatrix}|${intrinsicWidth}x${intrinsicHeight}`
   const colorTransformRef = useRef<YcbcrAffine | null>(null)
   const colorRedrawRef = useRef<() => void>(() => undefined)
   // 首次成功上传帧前隐藏色彩层，让底层 <video> 直接可见（避免黑屏/空帧）
@@ -3374,7 +3382,9 @@ export function PreviewPane({
   const colorSourceChanged = `${media?.url ?? ''}|${wcActive}`
   useEffect(() => {
     colorReadyRef.current = false
+    // oxlint-disable-next-line react/set-state-in-effect -- 视频源变化时复位色彩层就绪态
     setColorReady(false)
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- colorSourceChanged 仅作源变化信号
   }, [colorSourceChanged])
 
   useEffect(() => {
@@ -3386,6 +3396,7 @@ export function PreviewPane({
       colorStageRef.current?.destroy()
       colorStageRef.current = null
     }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 画布按媒体重建
   }, [media?.url])
 
   useEffect(() => {
@@ -3400,9 +3411,7 @@ export function PreviewPane({
     stage.setTransform(colorTransformRef.current)
     // 暂停时没有新帧，矩阵变化必须主动重绘一次（源码 SetColorSpace 立即生效）
     colorRedrawRef.current()
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 只由 colorTransformKey 决定
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 只由 colorTransformKey 决定
-  }, [colorTransformKey])
+  }, [videoColorspace, videoHeaderMatrix, intrinsicWidth, intrinsicHeight])
 
   useEffect(() => {
     const stage = colorStageRef.current
@@ -3454,6 +3463,7 @@ export function PreviewPane({
       colorRedrawRef.current = () => undefined
       cancelAnimationFrame(raf)
     }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- colorSourceChanged 为源元素切换信号
   }, [colorSourceChanged, wcActive, intrinsicWidth, intrinsicHeight])
 
   useEffect(() => {
@@ -3537,11 +3547,14 @@ export function PreviewPane({
         : mediaAction.type.endsWith('/subs')
           ? 'subs'
           : 'full'
+      // oxlint-disable-next-line react/immutability -- effect 回调在渲染完成后执行，函数已初始化
       if (mediaAction.type.startsWith('video/frame/save')) saveFrame(kind)
+      // oxlint-disable-next-line react/immutability -- 同上
       else if (mediaAction.type.startsWith('video/frame/copy')) void copyFrame(kind)
       return
     }
     if (mediaAction.type === 'video/copy_coordinates') {
+      // oxlint-disable-next-line react/immutability -- 同上
       copyCoordinates()
       return
     }
@@ -3651,8 +3664,7 @@ export function PreviewPane({
     // windowZoom/onWindowZoomChange 经 ref 读取且不入依赖：mediaAction 从不清除，
     // 依赖它们会让过期 action（如 reset-pan）在每次窗口缩放变化时重放，锁死缩放；
     // saveFrame/copyFrame/copyCoordinates 每轮重建，同理不入依赖
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 见上：刻意收窄依赖
   }, [durationMs, frameCount, frameRate, media, mediaAction, onTimeChange, requestVideoSeek])
 
   /**
@@ -3714,6 +3726,7 @@ export function PreviewPane({
   useEffect(() => {
     if (visualTool !== 'video/tool/vector_clip') {
       // 工具切换时销毁矢量裁剪会话
+      // oxlint-disable-next-line react/immutability -- ref 仅在 effect 中维护会话标记
       vclipActiveRef.current = false
       // oxlint-disable-next-line react/set-state-in-effect
       setVclip(null)
@@ -3761,6 +3774,7 @@ export function PreviewPane({
   // 工具是否已激活：activeCue 刷新（每次提交后）只重跑 DoRefresh 重建四角，子工具模式保留
   // （源码 settings 仅在构造时按 OPT 读取）。activeCue.text 不入依赖：拖拽提交会抖动。
   const perspActiveRef = useRef(false)
+  /* oxlint-disable react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- activeCue.text 不入依赖（拖拽抖动） */
   useEffect(() => {
     if (visualTool !== 'video/tool/perspective') {
       // 工具切换时销毁透视会话
@@ -3784,9 +3798,8 @@ export function PreviewPane({
     // 透视状态里的四角/网格坐标是"屏幕像素"（TextToPersp 由 mediaRect 换算），媒体框一变就必须
     // 重跑 DoRefresh 才能刷新：窗口缩放（windowZoom）与平移/内容缩放一样会改变媒体框几何，
     // 缺这一项时缩放视频后辅助线仍画在旧坐标上（留在原地不刷新）
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- activeCue.text 不入依赖（拖拽抖动）
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- activeCue.text 不入依赖（拖拽抖动）
   }, [visualTool, activeCue?.id, pan, contentZoom, windowZoom])
+  /* oxlint-enable react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps */
 
   /** SetSubTool：位掩码写回 4 个 OPT（源码 optOuter/optOuterLocked/optGrid/optOrgMode） */
   const perspStoreSettings = (settings: number) => {
@@ -3919,6 +3932,7 @@ export function PreviewPane({
       // 首次透视拖拽约 2s 的帧停顿非应用缺陷，是每浏览器进程首次透视拖拽的一次性 GPU
       // 预热（着色器编译），此后不再出现
       for (const feature of state.features)
+        // oxlint-disable-next-line react/immutability -- 透视会话内部为可变状态（拖拽时同步写回）
         if (state.selected.has(feature.key)) feature.start = { ...feature.pos }
       state.dragStart = mouse
       state.dragging = true

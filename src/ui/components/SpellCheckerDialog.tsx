@@ -45,18 +45,15 @@ export function SpellCheckerDialog({
   onApply,
   onClose,
 }: SpellCheckerDialogProps) {
-  const spellcheckVersion = useSyncExternalStore(
-    subscribeSpellcheck,
-    getSpellcheckVersion,
-    getSpellcheckVersion,
-  )
-  const [languages, setLanguages] = useState(() => getSpellCheckerLanguages())
+  // 订阅词库变化以触发重渲染（languages / 就绪状态在渲染期读取）
+  useSyncExternalStore(subscribeSpellcheck, getSpellcheckVersion, getSpellcheckVersion)
+  const languages = getSpellCheckerLanguages()
+  const dictionariesReady = languages.length > 0 && isSpellCheckerLoaded()
   const [current, setCurrent] = useState<CurrentWord | null>(null)
   const [origWord, setOrigWord] = useState('')
   const [replaceWord, setReplaceWord] = useState('')
   const [suggestions, setSuggestions] = useState<string[]>([])
   const [notice, setNotice] = useState<string | null>(null)
-  const [started, setStarted] = useState(false)
   const [skipCommentsChecked, setSkipCommentsChecked] = useState(() =>
     getOptionBool('Tool/Spell Checker/Skip Comments'),
   )
@@ -71,17 +68,13 @@ export function SpellCheckerDialog({
   const currentLineId = useRef<string | null>(activeId)
   const hasLooped = useRef(false)
   const checkStart = useRef(editCursorState.selectionEnd)
-  const initialized = useRef(false)
-
-  if (!initialized.current) {
-    initialized.current = true
-    startLineId.current = activeId
-    currentLineId.current = activeId
-    checkStart.current = editCursorState.selectionEnd
-  }
+  const started = useRef(false)
 
   const latestCues = useRef(cues)
-  latestCues.current = cues
+
+  useEffect(() => {
+    latestCues.current = cues
+  }, [cues])
 
   const textOf = (cue: SubtitleCue): string => {
     const cached = workingTexts.current.get(cue.id)
@@ -168,7 +161,7 @@ export function SpellCheckerDialog({
 
     setCurrent(null)
     setNotice(
-      started
+      started.current
         ? tPlain('Aegisub has finished checking spelling of this script.')
         : tPlain('Aegisub has found no spelling mistakes in this script.'),
     )
@@ -176,22 +169,17 @@ export function SpellCheckerDialog({
   }
 
   const findNextRef = useRef(findNext)
-  findNextRef.current = findNext
 
-  // 词库加载/增删词后刷新语言列表与当前词的建议
   useEffect(() => {
-    setLanguages(getSpellCheckerLanguages())
-    if (current) setSuggestions(spellSuggestions(current.word))
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 只在词库版本变化时同步
-  }, [spellcheckVersion])
+    findNextRef.current = findNext
+  })
 
   // 词库加载完成后自动开始（构造函数的 if (FindNext()) Show()）
   useEffect(() => {
-    if (started || !languages.length || !cues.length || !isSpellCheckerLoaded()) return
-    setStarted(true)
+    if (started.current || !dictionariesReady || !cues.length) return
     findNextRef.current()
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 只在词库就绪时首次运行
-  }, [languages.length, cues.length, started, spellcheckVersion])
+    started.current = true
+  }, [dictionariesReady, cues.length])
 
   const replace = () => {
     if (!current) return

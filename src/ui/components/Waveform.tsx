@@ -281,10 +281,23 @@ export function Waveform({
   const [scrollLeft, setScrollLeft] = useState(0)
   const [size, setSize] = useState({ w: 0, h: 0 })
 
-  const scrollLeftRef = useRef(0)
-  scrollLeftRef.current = scrollLeft
+  // 媒体存在但无可用音源（如仅视频）时直接判定不可用，无需经 state 同步
+  const audioUnavailable = unavailable || (Boolean(media) && !media?.file && !media?.syntheticAudio)
+
+  // 媒体更换时复位加载态（渲染期调整 state，避免 effect 内同步 setState）
+  const [prevMedia, setPrevMedia] = useState(media)
+  if (prevMedia !== media) {
+    setPrevMedia(media)
+    setData(null)
+    setUnavailable(false)
+  }
+
   const wheelZoomRef = useRef(onWheelZoom)
-  wheelZoomRef.current = onWheelZoom
+
+  useEffect(() => {
+    wheelZoomRef.current = onWheelZoom
+  }, [onWheelZoom])
+
   const dragRef = useRef<
     | { mode: 'timeline' | 'scrollbar'; startX: number; startScroll: number }
     | { mode: 'marker'; marker: 'start' | 'end' }
@@ -296,16 +309,18 @@ export function Waveform({
   // 全应用重渲染远慢于 pointermove 频率（125Hz+），逐个排队会让松开鼠标后画面按队列
   // 把中间位置慢慢回放；中间目标一律丢弃，只保留最新
   const patchCueRef = useRef(onPatchCue)
-  patchCueRef.current = onPatchCue
   const markerCommitRef = useRef<SerialLatest<
     [string, Partial<Omit<SubtitleCue, 'id'>>, string]
   > | null>(null)
-  if (!markerCommitRef.current)
-    markerCommitRef.current = serialLatest((id, patch, label) =>
+  const scrollThrottleRef = useRef<RafThrottled | null>(null)
+
+  useEffect(() => {
+    patchCueRef.current = onPatchCue
+    markerCommitRef.current ??= serialLatest((id, patch, label) =>
       patchCueRef.current(id, patch, label),
     )
-  const scrollThrottleRef = useRef<RafThrottled | null>(null)
-  if (!scrollThrottleRef.current) scrollThrottleRef.current = rafThrottle()
+    scrollThrottleRef.current ??= rafThrottle()
+  })
 
   // Framerate 包装：VFR 时用 TimeAtFrame/FrameAtTime（精确 timecodes），否则按 fps 近似
   const frameMsFallback = fps > 0 ? 1000 / fps : 1000 / 24
@@ -322,10 +337,7 @@ export function Waveform({
   // ---- 音频数据加载（合成音频走 worker；真实媒体走 extractAudioPeaks，流式渐进上报） ----
   useEffect(() => {
     let cancelled = false
-    setData(null)
-    setUnavailable(false)
     if (!media?.file && !media?.syntheticAudio) {
-      if (media) setUnavailable(true)
       return
     }
     const apply = (result: AudioData) => {
@@ -372,9 +384,12 @@ export function Waveform({
   const maxScroll = Math.max(0, pixelAudioWidth - Math.max(1, size.w))
   const clampedScroll = Math.min(Math.max(0, scrollLeft), maxScroll)
 
-  useEffect(() => {
-    setScrollLeft((current) => Math.min(Math.max(0, current), maxScroll))
-  }, [maxScroll])
+  // maxScroll 收缩时把状态钳回上限（渲染期调整 state，避免 effect 内同步 setState）
+  const [prevMaxScroll, setPrevMaxScroll] = useState(maxScroll)
+  if (prevMaxScroll !== maxScroll) {
+    setPrevMaxScroll(maxScroll)
+    if (scrollLeft > maxScroll) setScrollLeft(maxScroll)
+  }
 
   // ScrollTimeRangeInView（audio_display.cpp）：5% 边距，完全可见不动，可容纳则居中
   const scrollRangeInView = useCallback(
@@ -422,8 +437,7 @@ export function Waveform({
     if (lastSelKeyRef.current === key) return
     lastSelKeyRef.current = key
     scrollRangeInView(selectedCue)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [autoScroll, selectedCue?.id])
+  }, [autoScroll, selectedCue, scrollRangeInView])
 
   // 双击网格行 / audio/go_to* 的 ScrollToActiveLine（audio_box.cpp）：
   // 不受 Audio/Auto/Scroll 开关限制且无去重——重复请求同一行也要保证滚动
@@ -432,11 +446,22 @@ export function Waveform({
     if (scrollToActiveLine === lastScrollNonceRef.current) return
     lastScrollNonceRef.current = scrollToActiveLine
     if (!selectedCue) return
-    if (scrollToActiveLineMode === 'start') scrollTimeToCenter(selectedCue.startMs)
-    else if (scrollToActiveLineMode === 'end') scrollTimeToCenter(selectedCue.endMs)
-    else scrollRangeInView(selectedCue)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [scrollToActiveLine])
+    if (scrollToActiveLineMode === 'start')
+      // oxlint-disable-next-line react/set-state-in-effect -- 命令触发的滚动（ScrollToActiveLine）
+      scrollTimeToCenter(selectedCue.startMs)
+    else if (scrollToActiveLineMode === 'end')
+      // oxlint-disable-next-line react/set-state-in-effect -- 命令触发的滚动（ScrollToActiveLine）
+      scrollTimeToCenter(selectedCue.endMs)
+    else
+      // oxlint-disable-next-line react/set-state-in-effect -- 命令触发的滚动（ScrollToActiveLine）
+      scrollRangeInView(selectedCue)
+  }, [
+    scrollToActiveLine,
+    scrollToActiveLineMode,
+    selectedCue,
+    scrollRangeInView,
+    scrollTimeToCenter,
+  ])
 
   // audio/scroll/left|right：audio_box.cpp OnScrollLeft → ScrollAudioBy(±128px)，
   // 只移动视图，不动播放头
@@ -475,6 +500,7 @@ export function Waveform({
       return lut
     }
     specLutRef.current = { normal: build('Normal'), primary: build('Primary') }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- optionsVersion 仅作为配色失效信号
   }, [view, optionsVersion])
 
   // ---- 绘制 ----
@@ -1035,13 +1061,13 @@ export function Waveform({
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(tPlain('No audio'), size.w / 2, audioTop + audioHeight / 2)
-    } else if (media && !data && !unavailable) {
+    } else if (media && !data && !audioUnavailable) {
       ctx.fillStyle = '#9a9a9a'
       ctx.font = '11px "Segoe UI", sans-serif'
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(tPlain('Decoding audio...'), size.w / 2, audioTop + audioHeight / 2)
-    } else if (unavailable) {
+    } else if (audioUnavailable) {
       ctx.fillStyle = '#a15d00'
       ctx.font = '11px "Segoe UI", sans-serif'
       ctx.textAlign = 'center'
@@ -1054,6 +1080,7 @@ export function Waveform({
   const drawWaveformRef = useRef(drawWaveform)
   const drawRafRef = useRef(0)
   useEffect(() => {
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- drawWaveform 为渲染期闭包，经 ref 取最新
     drawWaveformRef.current = drawWaveform
     if (drawRafRef.current) return
     drawRafRef.current = requestAnimationFrame(() => {
@@ -1066,7 +1093,7 @@ export function Waveform({
         drawRafRef.current = 0
       }
     }
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 依赖表即绘制输入
   }, [
     amplitude,
     clampedScroll,
@@ -1085,7 +1112,7 @@ export function Waveform({
     selectedCue,
     selectedCues,
     size,
-    unavailable,
+    audioUnavailable,
     videoTimeMs,
     view,
   ])
@@ -1096,6 +1123,7 @@ export function Waveform({
     const cursorX = currentTimeMs / msPerPixel - clampedScroll
     if (cursorX < size.w * 0.1 || cursorX > size.w * 0.9) {
       const target = currentTimeMs / msPerPixel - size.w / 2
+      // oxlint-disable-next-line react/set-state-in-effect -- 播放跟随光标，滚动位置非派生状态
       setScrollLeft(Math.min(Math.max(0, target), Math.max(0, pixelAudioWidth - size.w)))
     }
   }, [clampedScroll, currentTimeMs, durationMs, msPerPixel, pixelAudioWidth, playing, size.w])
@@ -1255,13 +1283,13 @@ export function Waveform({
         if (best !== null) time = Math.max(0, Math.min(durationMs, Math.round(best)))
       }
       if (drag.marker === 'start') {
-        markerCommitRef.current!(
+        markerCommitRef.current?.(
           selectedCue.id,
           { startMs: Math.min(time, selectedCue.endMs) },
           'Adjust start time',
         )
       } else {
-        markerCommitRef.current!(
+        markerCommitRef.current?.(
           selectedCue.id,
           { endMs: Math.max(time, selectedCue.startMs) },
           'Adjust end time',
@@ -1276,7 +1304,7 @@ export function Waveform({
       const shaft = Math.max(1, size.w - thumbW)
       target = ((x - thumbW / 2) / shaft) * maxScroll
     }
-    scrollThrottleRef.current!(() => setScrollLeft(Math.min(Math.max(0, target), maxScroll)))
+    scrollThrottleRef.current?.(() => setScrollLeft(Math.min(Math.max(0, target), maxScroll)))
   }
 
   const handlePointerUp = () => {
@@ -1290,7 +1318,9 @@ export function Waveform({
     <div
       className="waveform"
       title={
-        unavailable ? tPlain('Waveform unavailable for this media format') : tPlain('Click to seek')
+        audioUnavailable
+          ? tPlain('Waveform unavailable for this media format')
+          : tPlain('Click to seek')
       }
     >
       <canvas

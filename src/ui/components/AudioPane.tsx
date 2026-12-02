@@ -77,6 +77,7 @@ export function AudioPane(props: AudioPaneProps) {
     media,
     mediaAction,
     onPlayingChange,
+    onPlaybackGainChange,
     onSeek,
     options,
     playing,
@@ -432,18 +433,22 @@ export function AudioPane(props: AudioPaneProps) {
   // <audio> 的音量走 WebAudio 增益（element.volume 上限 1.0，三次方曲线 50 以上
   // 全是 >1 的增益区，直接赋值会整段死区——表现为"音量滑条无法控制音量"）
   useEffect(() => {
-    const el = audioRef.current
+    // media?.url 变化意味着 <audio> 重新挂载（OnAudioOpen 语义），需重新接线增益
+    const el = media?.url ? audioRef.current : null
     if (el !== gainElRef.current) {
       if (gainElRef.current) detachElementGain(gainElRef.current)
       gainElRef.current = el
     }
     if (el) setElementGain(el, volumeGain)
     if (syntheticGainRef.current) syntheticGainRef.current.gain.value = volumeGain
+    onPlaybackGainChange(volumeGain)
+  }, [media?.url, volumeGain, onPlaybackGainChange])
+
+  // WebCodecs 播放器随 wcAudioMode 重建，切换后需重新套用音量
+  useEffect(() => {
+    if (!wcAudioMode) return
     wcPlayerRef.current?.setVolume(volumeGain)
-    props.onPlaybackGainChange(volumeGain)
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- media.url 仅为 <audio> 挂载触发（OnAudioOpen 语义）
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.media?.url, volumeGain, wcAudioMode, props.onPlaybackGainChange])
+  }, [wcAudioMode, volumeGain])
 
   // 滑块值写回 Options（audio_box.cpp OnXXXScroll 的 OPT_SET；防抖避免拖动期高频持久化）
   // 水平缩放写回的是 zoom_level（= -滑条位置），与源码 SetHorizontalZoom 一致

@@ -522,7 +522,10 @@ export function App() {
   const executeRef = useRef<(id: string) => void>(() => undefined)
   const [core, setCore] = useState<CoreState | null>(null)
   const coreStateRef = useRef<CoreState | null>(null)
-  coreStateRef.current = core
+
+  useEffect(() => {
+    coreStateRef.current = core
+  })
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [activeId, setActiveId] = useState<string | null>(null)
   // 撤销/重做跳转计数：核心的文本选区快照需在跳转后强制回写编辑框（含光标），
@@ -809,15 +812,15 @@ export function App() {
   const [videoOverscan, setVideoOverscan] = useState(false) // Video/Overscan Mask 默认 false
   // 分离视频窗口（video/detach）：PreviewPane 始终渲染进稳定 host，再在挂靠位与弹窗间搬运
   const [videoDetached, setVideoDetached] = useState(false)
-  const previewHostRef = useRef<HTMLDivElement | null>(null)
+  // 稳定 host：React 之外创建的节点，用于 portal 与跨窗口搬运（创建一次即可）
+  const [previewHost] = useState(() => {
+    const node = document.createElement('div')
+    node.style.display = 'contents'
+    return node
+  })
   const previewMountRef = useRef<HTMLDivElement | null>(null)
   const previewWindowRef = useRef<Window | null>(null)
   const detachedKeyTargetRef = useRef<HTMLDivElement | null>(null)
-  if (!previewHostRef.current) {
-    const previewHost = document.createElement('div')
-    previewHost.style.display = 'contents'
-    previewHostRef.current = previewHost
-  }
   const [aspectOverride, setAspectOverride] = useState<number | null>(null) // video/aspect/*
   const [dirty, setDirty] = useState(false) // 标题 * 前缀（FrameMain::UpdateTitle）
   // keyframes / timecodes 状态机（project.cpp：文件加载 > 视频自带 > 无）
@@ -1099,15 +1102,17 @@ export function App() {
     [aspectOverride, previewIntrinsic, previewZoom, devicePixelRatioValue],
   )
   const videoLayoutRef = useRef(videoLayout)
-  videoLayoutRef.current = videoLayout
+
+  useEffect(() => {
+    videoLayoutRef.current = videoLayout
+  })
 
   // video/detach：把视频面板 host 搬进/搬出独立窗口（关闭窗口即重新挂回）
   useEffect(() => {
-    const previewHost = previewHostRef.current
-    if (!previewHost) return
     if (!videoDetached) {
       const mount = previewMountRef.current
       if (mount && previewHost.parentNode !== mount) mount.appendChild(previewHost)
+      // oxlint-disable-next-line react/immutability -- 命令式创建的 DOM host，需直接改样式
       previewHost.style.display = 'contents'
       previewWindowRef.current?.close()
       previewWindowRef.current = null
@@ -1164,32 +1169,10 @@ export function App() {
       if (previewWindowRef.current === popup) previewWindowRef.current = null
       const mount = previewMountRef.current
       if (mount) mount.appendChild(previewHost)
+      // oxlint-disable-next-line react/immutability -- 命令式创建的 DOM host，需直接改样式
       previewHost.style.display = 'contents'
     }
-  }, [videoDetached, setStatus])
-
-  // JumpToTime(ms, START)（video_controller.cpp）：FrameAtTime(start, START) 定帧后
-  // 落到该帧 EXACT 时间。直接用原始行首 ms 会落到"包含行首的那一帧"（≤ 行首），
-  // 与源码"第一个 ≥ 行首的帧"差一帧，且时间框相对值符号相反（对不上字幕时间戳）
-  const seekVideoToLineStart = (startMs: number) => {
-    if (!videoMedia || !frameRate.isLoaded()) return
-    setVideoTimeMs(frameRate.timeAtFrame(frameRate.frameAtTime(startMs, 'start'), 'exact'))
-  }
-
-  // 活动行切换标记：仅行变化时 seek（源码 OnActiveLineChanged 只由行切换触发，
-  // 字幕内容/时间编辑不改活动行，不应错误跳转）
-  const activeLineIdRef = useRef<string | null | undefined>(undefined)
-  useEffect(() => {
-    const lineChanged = activeLineIdRef.current !== activeId
-    activeLineIdRef.current = activeId
-    // 视频自动跟随选中行（video_controller.cpp OnActiveLineChanged：Stop() + JumpToTime）
-    // oxlint-disable-next-line react/set-state-in-effect
-    if (lineChanged && videoAutoScroll && videoMedia && selectedCue) {
-      sendVideoAction('stop')
-      seekVideoToLineStart(selectedCue.startMs)
-    }
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeId, selectedCue, videoAutoScroll, videoMedia])
+  }, [videoDetached, setStatus, previewHost])
 
   // 帧率状态机（project.cpp）：timecodes 文件 > 视频自带逐帧时间码表（FFMS2
   // TimecodesVector）> 视频自带 CFR（探测帧率或 24，表不可得时的回退）> 未加载
@@ -1200,6 +1183,32 @@ export function App() {
     if (videoMedia) return Framerate.cfr(detectedFps ?? DEFAULT_FPS)
     return Framerate.empty()
   }, [timecodes, videoFrameTimes, videoMedia, detectedFps])
+
+  // JumpToTime(ms, START)（video_controller.cpp）：FrameAtTime(start, START) 定帧后
+  // 落到该帧 EXACT 时间。直接用原始行首 ms 会落到"包含行首的那一帧"（≤ 行首），
+  // 与源码"第一个 ≥ 行首的帧"差一帧，且时间框相对值符号相反（对不上字幕时间戳）
+  const seekVideoToLineStart = useCallback(
+    (startMs: number) => {
+      if (!videoMedia || !frameRate.isLoaded()) return
+      setVideoTimeMs(frameRate.timeAtFrame(frameRate.frameAtTime(startMs, 'start'), 'exact'))
+    },
+    [videoMedia, frameRate],
+  )
+
+  // 活动行切换标记：仅行变化时 seek（源码 OnActiveLineChanged 只由行切换触发，
+  // 字幕内容/时间编辑不改活动行，不应错误跳转）
+  const activeLineIdRef = useRef<string | null | undefined>(undefined)
+  useEffect(() => {
+    const lineChanged = activeLineIdRef.current !== activeId
+    activeLineIdRef.current = activeId
+    // 视频自动跟随选中行（video_controller.cpp OnActiveLineChanged：Stop() + JumpToTime）
+    // oxlint-disable-next-line react/set-state-in-effect
+    if (lineChanged && videoAutoScroll && videoMedia && selectedCue) {
+      setVideoAction((current) => ({ sequence: current.sequence + 1, type: 'stop' }))
+      seekVideoToLineStart(selectedCue.startMs)
+    }
+  }, [activeId, selectedCue, videoAutoScroll, videoMedia, seekVideoToLineStart])
+
   const currentFrame = useMemo(
     () => (frameRate.isLoaded() ? frameRate.frameAtTime(videoTimeMs) : 0),
     [frameRate, videoTimeMs],
@@ -1399,7 +1408,7 @@ export function App() {
     const localEntries = document ? await loadLocalAutomationEntries(document) : []
     setAutomationScripts([...globalEntries, ...localEntries])
     // 上述加载函数只依赖 coreRef / 稳定 store，不需要跟随渲染重建
-    // oxlint-disable-next-line react/exhaustive-deps -- 仅需在挂载/后端切换时执行
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- 仅需在挂载/后端切换时执行
   }, [])
 
   useEffect(() => {
@@ -1416,7 +1425,7 @@ export function App() {
     return () => {
       cancelled = true
     }
-    // oxlint-disable-next-line react/exhaustive-deps -- 仅挂载时扫描一次 autoload
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 仅挂载时扫描一次 autoload
   }, [])
 
   // Automation/Backend 变更：旧 VM 的脚本状态全部失效，重建后端并重新加载脚本
@@ -4069,8 +4078,7 @@ export function App() {
               style={videoDetached ? { display: 'none' } : { display: 'contents' }}
               ref={(node) => {
                 previewMountRef.current = node
-                const previewHost = previewHostRef.current
-                if (node && previewHost && !videoDetached && previewHost.parentNode !== node)
+                if (node && !videoDetached && previewHost.parentNode !== node)
                   node.appendChild(previewHost)
               }}
             >
@@ -4155,7 +4163,7 @@ export function App() {
                         : { flexBasis: `${videoLayout.panelWidth}px` }
                   }
                 />,
-                previewHostRef.current,
+                previewHost,
               )}
             </div>
           )}

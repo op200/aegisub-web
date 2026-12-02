@@ -592,15 +592,19 @@ export function SubtitleGrid({
   // 可选切回浏览器原生滚动。ref 供事件处理器读取最新值，避免闭包过期。
   const nativeScroll = getOptionBool('Subtitle/Grid/Native Scroll')
   const nativeScrollRef = useRef(nativeScroll)
-  nativeScrollRef.current = nativeScroll
   const rowHeightRef = useRef(rowHeight)
-  rowHeightRef.current = rowHeight
   const heightRef = useRef(height)
-  heightRef.current = height
   const cuesLengthRef = useRef(cues.length)
-  cuesLengthRef.current = cues.length
   const onScrollRowChangeRef = useRef(onScrollRowChange)
-  onScrollRowChangeRef.current = onScrollRowChange
+
+  // ref 供事件处理器/后续 effect 读取最新值，避免闭包过期（提交后同步）
+  useEffect(() => {
+    nativeScrollRef.current = nativeScroll
+    rowHeightRef.current = rowHeight
+    heightRef.current = height
+    cuesLengthRef.current = cues.length
+    onScrollRowChangeRef.current = onScrollRowChange
+  })
 
   const notifyScrollRow = useCallback((value: number) => {
     const rowHeightValue = rowHeightRef.current || 1
@@ -637,11 +641,12 @@ export function SubtitleGrid({
   )
 
   // 打开文档后恢复 Project Garbage 的滚动位置（LoadSubtitles 的 scroll_position）
+  const restoreToken = scrollRestore?.token
+  const restoreRow = scrollRestore?.row
   useEffect(() => {
-    if (!scrollRestore) return
-    setScroll(scrollRestore.row * rowHeightRef.current)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 仅在有新 token 时恢复，行高变化不重放
-  }, [scrollRestore?.token, setScroll])
+    if (restoreToken === undefined || restoreRow === undefined) return
+    setScroll(restoreRow * rowHeightRef.current)
+  }, [restoreToken, restoreRow, setScroll])
 
   // 切换滚动实现时迁移当前偏移：JS 模式把偏移从原生视口搬到真源（并清零原生滚动），
   // native 模式从真源恢复到原生视口
@@ -661,7 +666,7 @@ export function SubtitleGrid({
 
   // 行数/行高变化后钳制偏移（末行删除等）
   useEffect(() => {
-    setScroll(scrollTopRef.current)
+    setScroll(Math.min(scrollTopRef.current, Math.max(0, (cues.length - 1) * rowHeight)))
   }, [cues.length, rowHeight, setScroll])
 
   // 滚轮：两种滚动实现都由本函数统一按源码规则滚动（base_grid.cpp OnMouseEvent 的
@@ -792,7 +797,7 @@ export function SubtitleGrid({
       if (visible[index] === false) hidden.add(column.key)
     })
     return hidden
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- optionsVersion 仅为触发重读配置
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- optionsVersion 仅作为重读配置的失效信号
   }, [optionsVersion])
   // 活动行时间范围（用于 CollidesWith 碰撞高亮）
   const activeCue = useMemo(
@@ -814,7 +819,7 @@ export function SubtitleGrid({
   // Aegisub GridColumn::UpdateWidth：内容驱动列宽（Text 列填充剩余）
   const { widths, fixedWidth } = useMemo(
     () => computeGridWidths(cues, frameRate, frameMode),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- localeVersion 仅为触发列宽重算
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- localeVersion 仅作为列宽重算的失效信号
     [cues, frameRate, frameMode, localeVersion],
   )
   // 填充列（Text）自身的最小宽：窗口窄于全部列宽时让内容整体宽出视口，

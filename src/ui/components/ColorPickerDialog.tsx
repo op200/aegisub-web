@@ -205,22 +205,11 @@ export function ColorPickerDialog({
     setHtmlText(pickerColorToHtml(next))
   }
 
-  // 光谱图只在固定分量变化时重绘（源码 spectrum_dirty）
-  const spectrumKey =
-    mode === 0
-      ? `0:${color.r}`
-      : mode === 1
-        ? `1:${color.g}`
-        : mode === 2
-          ? `2:${color.b}`
-          : mode === 3
-            ? `3:${hsl[2]}`
-            : `4:${hsv[0]}`
+  // 光谱图在颜色/模式变化时重绘（源码 spectrum_dirty）
   useEffect(() => {
     const canvas = spectrumRef.current
     if (canvas) paintSpectrum(canvas, mode, color)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- color 的其余分量不影响该光谱
-  }, [spectrumKey, mode])
+  }, [color, mode])
 
   useEffect(() => {
     const canvas = sliderRef.current
@@ -230,8 +219,7 @@ export function ColorPickerDialog({
   useEffect(() => {
     const canvas = alphaSliderRef.current
     if (canvas) paintAlphaSlider(canvas, color)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- alpha 滑块只用 rgb，alpha 变化无需重绘
-  }, [color.r, color.g, color.b])
+  }, [color])
 
   const alphaValue = alpha ? color.a : original.a
 

@@ -527,16 +527,14 @@ function splitDrawing(text: string, start: number, tokens: AssToken[], index: nu
       let valid = true
       for (let k = 0; k < token.length; k++) {
         const ch = text[dpos + k]
-        if (
-          !(
-            (ch >= '0' && ch <= '9') ||
-            ch === '.' ||
-            ch === '+' ||
-            ch === '-' ||
-            ch === 'e' ||
-            ch === 'E'
-          )
-        )
+        if (!(
+          (ch >= '0' && ch <= '9') ||
+          ch === '.' ||
+          ch === '+' ||
+          ch === '-' ||
+          ch === 'e' ||
+          ch === 'E'
+        ))
           valid = false
       }
       if (!valid) token.type = 'ERROR'

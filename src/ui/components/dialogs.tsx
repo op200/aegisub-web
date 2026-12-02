@@ -1310,16 +1310,18 @@ export function StylingAssistantDialog({
 
   // 构造（OnActiveLineChanged(GetActiveLine())）+ 激活（OnActivate）净效果：勾选时 Seek 一次
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- 仅构造期执行一次
     loadLine(cue, autoSeek)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅构造期执行一次
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps
   }, [])
 
   // 活动行变化（selection controller ActiveLine 监听）
   useEffect(() => {
     if (lastIdRef.current === cue.id) return
     lastIdRef.current = cue.id
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 依赖为活动行 id
     loadLine(cue, autoSeek)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖为活动行 id
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 依赖为活动行 id
   }, [cue.id])
 
   /** 源码 OnListClicked / OnListDoubleClicked：ChangeValue + Commit + SetFocus */
@@ -1911,7 +1913,7 @@ export function FontCollectorDialog({
       if (state === 'granted') void loadLocalFonts()
     })
     // 仅挂载时探测一次
-    // oxlint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps
   }, [])
 
   useEffect(() => {
@@ -2230,6 +2232,7 @@ export function TranslationDialog({
       updateDisplay(cue)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅构造期执行一次
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps
   }, [])
 
   // OnActiveLineChanged / OnExternalCommit(COMMIT_DIAG_TEXT)：外部行或文本变化时重解析
@@ -2250,6 +2253,7 @@ export function TranslationDialog({
         return
       }
     }
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 依赖为「活动行/文本」的原始值
     applyBlocks(parseDialogueBlocks(cue.text))
     setCurBlock(0)
     if (isBadBlock(blocksRef.current[0], skipWhitespace)) {
@@ -2262,7 +2266,7 @@ export function TranslationDialog({
     }
     // 源码此分支不刷新显示（外部行变化时画面停留在旧行，属上游缺陷）；web 侧刷新
     updateDisplay(cue)
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 依赖为「活动行/文本」的原始值
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 依赖为「活动行/文本」的原始值
   }, [cue.id, cue.text])
 
   // 对话框按键：wxEVT_KEY_DOWN + 译文控件 CHAR_HOOK → hotkey::check("Translation Assistant")

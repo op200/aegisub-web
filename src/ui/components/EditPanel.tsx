@@ -552,7 +552,7 @@ function useAsyncHighlight(
       setResult({ text, templateLine, templateLua, syntax, segments })
     })
     return () => cancelAnimationFrame(frame)
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- spellcheckVersion 仅为词库变化后重算
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- spellcheckVersion 仅为词库变化后重算
   }, [text, templateLine, templateLua, syntax, spellcheckVersion])
   if (
     result !== null &&
@@ -1277,13 +1277,13 @@ export function EditPanel({
   )
   const contextSuggestions = useMemo(
     () => (contextWord ? spellSuggestions(contextWord.word) : []),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- spellcheckVersion 仅为词库加载后重算
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- spellcheckVersion 仅为词库加载后重算
     [contextWord, spellcheckVersion],
   )
   const contextMisspelled = contextWord ? !spellCheckWord(contextWord.word) : false
   const contextThesaurus = useMemo(
     () => (contextWord ? thesaurusLookup(contextWord.word) : []),
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- thesaurusVersion 仅为词库加载后重算
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- thesaurusVersion 仅为词库加载后重算
     [contextWord, thesaurusVersion],
   )
   // Calltip（subs_edit_ctrl.cpp UpdateCalltip → calltip_provider.cpp）
@@ -1296,9 +1296,12 @@ export function EditPanel({
   // 文本右键菜单的关闭（点击外部 / Esc）由 popover 的 light dismiss 处理，见 MenuPopup
   // 关闭 App/Call Tips 时立即隐藏已显示的提示
   const optionsVersion = useOptionsVersion()
-  useEffect(() => {
+  // 首选项提交后关闭 Call Tips（渲染期调整 state，避免 effect 内同步 setState）
+  const [prevOptionsVersion, setPrevOptionsVersion] = useState(optionsVersion)
+  if (optionsVersion !== prevOptionsVersion) {
+    setPrevOptionsVersion(optionsVersion)
     if (!getOptionBool('App/Call Tips')) setCalltip(null)
-  }, [optionsVersion])
+  }
   // cue 变化时重置草稿（React 官方"props 变化调整 state"模式：渲染期更新）
   const [prevCue, setPrevCue] = useState<SubtitleCue | null>(cue)
   // 撤销/重做跳转：此时以核心文本全量回写草稿（对齐 subs_edit_box.cpp UpdateFields 的
