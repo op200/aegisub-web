@@ -15,7 +15,7 @@ export function audioDataToMono(ad: AudioData): Float32Array {
     for (let index = 0; index < frames; index++) {
       let sum = 0
       for (let channel = 0; channel < channels; channel++) sum += manual[channel][index]
-      mono[index] = sum / channels
+      mono[index] = sum
     }
   }
   if (channels > 1) for (let index = 0; index < frames; index++) mono[index] /= channels
