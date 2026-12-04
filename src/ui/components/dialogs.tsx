@@ -2822,6 +2822,10 @@ export interface ChoicePromptState {
   /** 空数组 = 纯提示（只有 OK） */
   choices: string[]
   initial: number
+  /** wxHELP：提供时显示 Help 按钮（dialog_video_properties.cpp prompt_choice_dialog） */
+  onHelp?: () => void
+  /** true = 点击 Help 同时关闭对话框（wxMessageBox 语义）；prompt_choice_dialog 保持打开 */
+  helpCloses?: boolean
   onResolve: (index: number | null) => void
 }
 
@@ -2830,6 +2834,8 @@ export function ChoicePromptDialog({
   message,
   choices,
   initial,
+  onHelp,
+  helpCloses,
   onResolve,
 }: ChoicePromptState) {
   const [selected, setSelected] = useState(initial)
@@ -2840,6 +2846,16 @@ export function ChoicePromptDialog({
       onClose={() => onResolve(null)}
       footer={
         <>
+          {onHelp && (
+            <button
+              onClick={() => {
+                onHelp()
+                if (helpCloses) onResolve(null)
+              }}
+            >
+              {tPlain('&Help')}
+            </button>
+          )}
           {choices.length > 0 && (
             <button onClick={() => onResolve(null)}>{tPlain('Cancel')}</button>
           )}

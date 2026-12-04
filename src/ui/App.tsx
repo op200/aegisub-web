@@ -280,6 +280,7 @@ const HELP_PAGE_PATHS: Record<string, string> = {
   'Fonts Collector': 'Fonts_Collector',
   Options: 'Options',
   Properties: 'Properties',
+  'Resolution and Matrix': 'Resolution_and_Matrix',
   'Select Lines': 'Select_Lines',
   'Shift Times': 'Shift_Times',
   'Style Editor': 'Styles',
@@ -761,6 +762,8 @@ export function App() {
     message: string,
     choices: string[],
     initial = 0,
+    helpPage?: string,
+    helpCloses = false,
   ): Promise<number | null> =>
     new Promise((resolve) => {
       const prompt: ChoicePromptState = {
@@ -768,6 +771,8 @@ export function App() {
         message,
         choices,
         initial,
+        onHelp: helpPage ? () => openHelpPage(helpPage) : undefined,
+        helpCloses,
         onResolve: (index) => {
           resolve(index)
           const next = choiceQueueRef.current.shift() ?? null
@@ -782,8 +787,8 @@ export function App() {
       choicePromptRef.current = prompt
       setChoicePrompt(prompt)
     })
-  const showMessage = (title: string, message: string) =>
-    askChoice(title, message, [], 0).then(() => undefined)
+  const showMessage = (title: string, message: string, helpPage?: string) =>
+    askChoice(title, message, [], 0, helpPage, true).then(() => undefined)
   /**
    * ffmpegsource_common.cpp AskForTrackSelection：
    * 多条同类型轨道时弹出选择框；单选/探测失败时用容器默认（首条）轨道。
@@ -2510,6 +2515,7 @@ export function App() {
             '\n \n' +
             'Consider tagging your video with a color matrix to ensure that your video displays consistently in all players and that subtitle colors can reliably match video colors.',
         ).replace('%s', matrixName),
+        'Resolution and Matrix',
       )
       if (!alive()) return
     }
@@ -2549,6 +2555,7 @@ export function App() {
             ),
           ],
           getOptionInt('Video/Last No YCbCr Matrix in Script Choice'),
+          'Resolution and Matrix',
         )
         if (!alive()) return
         if (choice === null) action = 0
@@ -2590,6 +2597,7 @@ export function App() {
               ),
             ],
             getOptionInt('Video/Last YCbCr Matrix Mismatch Choice'),
+            'Resolution and Matrix',
           )
           if (!alive()) return
           if (choice === null) action = 0
@@ -2647,6 +2655,7 @@ export function App() {
             .replace('%d', String(playResY)),
           choices,
           getOptionInt('Video/Last PlayRes Mismatch Choice'),
+          'Resolution and Matrix',
         )
         if (!alive()) return
         if (choice !== null && choice > 0) {
@@ -2704,6 +2713,7 @@ export function App() {
               .replace('%d', String(playResY2)),
           ],
           getOptionInt('Video/Last No LayoutRes in Script Choice'),
+          'Resolution and Matrix',
         )
         if (!alive()) return
         if (choice === null) action = 0
@@ -2768,6 +2778,7 @@ export function App() {
             .replace('%d', String(vy)),
         ],
         getOptionInt('Video/Last LayoutRes Mismatch Choice'),
+        'Resolution and Matrix',
       )
       if (!alive()) return
       if (choice === 1) {
