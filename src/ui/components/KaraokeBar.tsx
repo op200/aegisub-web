@@ -73,14 +73,16 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
   }, [cue.text, cue.startMs, cue.endMs, reportPending])
 
   useEffect(() => {
+    // oxlint-disable-next-line react/set-state-in-effect -- 活动行切换时重置卡拉OK本地状态与 kara ref
     reload()
     // 换行时有未提交的计时 → 先提交（audio_timing_karaoke 语义：pending 属于活动行）
     return () => {
       if (timingPending && karaRef.current) {
+        // oxlint-disable-next-line react/exhaustive-effect-dependencies -- 依赖为活动行 id：仅卸载时提交 pending 计时，不能随文本/时间重跑
         onPatchText(karaRef.current.getText(), 'karaoke timing')
       }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 依赖为活动行 id：仅卸载时提交 pending 计时，不能随文本/时间重跑
   }, [cue.id])
 
   const commitSplits = useCallback(() => {
@@ -133,6 +135,7 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
       }
     })
     return { slots, charWidth, sylStartSlot, font: context.font }
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- optionsVersion 仅作为字体选项失效信号
   }, [optionsVersion])
 
   const drawSplitBar = useCallback(() => {
@@ -189,6 +192,7 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
     const observer = new ResizeObserver(drawSplitBar)
     observer.observe(canvas)
     return () => observer.disconnect()
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- splitsPending 仅作为重置/待提交状态变化后的重绘触发
   }, [drawSplitBar, splitsPending])
 
   const splitPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -340,6 +344,7 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
       ctx.lineTo(x, h)
       ctx.stroke()
     }
+    // oxlint-disable-next-line react/memo-dependencies, react-hooks/exhaustive-deps -- optionsVersion 仅作为颜色/字体选项失效信号
   }, [cue.startMs, cue.endMs, currentTimeMs, optionsVersion])
 
   useEffect(() => {
@@ -349,6 +354,7 @@ export const KaraokeBar = forwardRef<KaraokeBarHandle, KaraokeBarProps>(function
     const observer = new ResizeObserver(drawTiming)
     observer.observe(canvas)
     return () => observer.disconnect()
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- timingPending/splitsPending 仅作为重置/待提交状态变化后的重绘触发
   }, [drawTiming, timingPending, splitsPending])
 
   const timingPointerToMarker = (

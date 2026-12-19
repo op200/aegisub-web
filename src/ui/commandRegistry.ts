@@ -184,10 +184,10 @@ async function readClipboardText(): Promise<string | null> {
   }
 }
 
-/** copy_lines：AssDialogue::GetEntryData() 行以 \r\n 连接 */
+/** copy_lines：AssDialogue::GetEntryData() 行以 \n 连接 */
 function writeLinesToClipboard(cues: SubtitleCue[]): void {
   clipboardLines = cues.map((cue) => structuredClone(cue))
-  const text = cues.map(formatCueEntryData).join('\r\n')
+  const text = cues.map(formatCueEntryData).join('\n')
   void navigator.clipboard?.writeText(text).catch(() => undefined)
 }
 

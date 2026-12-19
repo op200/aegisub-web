@@ -120,7 +120,7 @@ export function exportTxt(document: SubtitleDocument): string {
     line += text
     if (text !== '') lines.push(line)
   }
-  return `${lines.join('\r\n')}\r\n`
+  return `${lines.join('\n')}\n`
 }
 
 // ---------------------------------------------------------------------------
@@ -279,7 +279,7 @@ export function exportTtxt(document: SubtitleDocument): string {
   let previousEnd = 0
   cues.forEach((cue, index) => {
     if (index > 0 && previousEnd !== cue.startMs) children.push(sample(previousEnd))
-    children.push(sample(cue.startMs, convertNewlines(strippedText(cue.text), '\r\n')))
+    children.push(sample(cue.startMs, convertNewlines(strippedText(cue.text), '\n')))
     previousEnd = cue.endMs
   })
   children.push(sample(previousEnd))
@@ -341,7 +341,7 @@ export function exportMicrodvd(document: SubtitleDocument, options: FrameRateOpt
     const end = framerate.frameAtTime(cue.endMs, 'end')
     lines.push(`{${start}}{${end}}${convertNewlines(strippedText(cue.text), '|')}`)
   }
-  return lines.length ? `${lines.join('\r\n')}\r\n` : ''
+  return lines.length ? `${lines.join('\n')}\n` : ''
 }
 
 // ---------------------------------------------------------------------------
@@ -390,7 +390,7 @@ function tranStationLine(
   if (nextStart !== null && nextStart > 0 && end === nextStart) {
     end = framerate.timeAtFrame(framerate.frameAtTime(end, 'end') - 1, 'end')
   }
-  return `SUB[${valign}${halign}${type} ${smpteString(framerate, cue.startMs, ':')}>${smpteString(framerate, end, ':')}]\r\n${cue.text}`
+  return `SUB[${valign}${halign}${type} ${smpteString(framerate, cue.startMs, ':')}>${smpteString(framerate, end, ':')}]\n${cue.text}`
 }
 
 export function exportTranStation(
@@ -400,7 +400,7 @@ export function exportTranStation(
   const framerate = requireFramerate(options)
   const cues = prepareCuesForExport(document.cues).map((cue) => ({
     ...cue,
-    text: convertNewlines(strippedText(cue.text), '\r\n'),
+    text: convertNewlines(strippedText(cue.text), '\n'),
   }))
   const lines: string[] = []
   for (let index = 0; index < cues.length; index += 1) {
@@ -409,7 +409,7 @@ export function exportTranStation(
     if (next) lines.push('')
   }
   lines.push('SUB[')
-  return `${lines.join('\r\n')}\r\n`
+  return `${lines.join('\n')}\n`
 }
 
 export function exportEncore(document: SubtitleDocument, options: FrameRateOptions = {}): string {
@@ -419,9 +419,9 @@ export function exportEncore(document: SubtitleDocument, options: FrameRateOptio
   const cues = prepareCuesForExport(document.cues)
   const lines = cues.map(
     (cue, index) =>
-      `${index + 1} ${smpteString(framerate, cue.startMs, separator)} ${smpteString(framerate, cue.endMs, separator)} ${convertNewlines(strippedText(cue.text), '\r\n')}`,
+      `${index + 1} ${smpteString(framerate, cue.startMs, separator)} ${smpteString(framerate, cue.endMs, separator)} ${convertNewlines(strippedText(cue.text), '\n')}`,
   )
-  return lines.length ? `${lines.join('\r\n')}\r\n` : ''
+  return lines.length ? `${lines.join('\n')}\n` : ''
 }
 
 // ---------------------------------------------------------------------------

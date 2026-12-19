@@ -209,7 +209,7 @@ export function uuEncode(data: Uint8Array, insertLinebreaks = true): string {
       written += 1
       if (insertLinebreaks && written === 80 && pos + 3 < data.length) {
         written = 0
-        output += '\r\n'
+        output += '\n'
       }
     }
   }
@@ -843,7 +843,7 @@ export function exportAss(document: SubtitleDocument, options: AssExportOptions 
     }
     const header =
       attachment.group === 'font' ? `fontname: ${attachment.name}` : `filename: ${attachment.name}`
-    lines.push(header, ...uuEncode(attachmentBytes(attachment), true).split(/\r\n/))
+    lines.push(header, ...uuEncode(attachmentBytes(attachment), true).split(/\n/))
   }
 
   lines.push('', '[Events]', `Format: ${eventColumns.join(', ')}`)
@@ -866,7 +866,7 @@ export function exportAss(document: SubtitleDocument, options: AssExportOptions 
     lines.push('', `[${section.name}]`, ...section.lines)
   }
 
-  return `${lines.join('\r\n')}\r\n`
+  return `${lines.join('\n')}\n`
 }
 
 // ---------------------------------------------------------------------------
@@ -1012,10 +1012,10 @@ export function exportSrt(document: SubtitleDocument): string {
   const chunks: string[] = []
   cues.forEach((cue, index) => {
     chunks.push(
-      `${index + 1}\r\n${formatSrtTime(cue.startMs)} --> ${formatSrtTime(cue.endMs)}\r\n${convertNewlines(convertTagsForSrt(cue.text), '\r\n')}`,
+      `${index + 1}\n${formatSrtTime(cue.startMs)} --> ${formatSrtTime(cue.endMs)}\n${convertNewlines(convertTagsForSrt(cue.text), '\n')}`,
     )
   })
-  return chunks.length ? `${chunks.map((chunk) => `${chunk}\r\n`).join('\r\n')}` : ''
+  return chunks.length ? `${chunks.map((chunk) => `${chunk}\n`).join('\n')}` : ''
 }
 
 // ---------------------------------------------------------------------------

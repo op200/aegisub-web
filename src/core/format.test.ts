@@ -88,7 +88,7 @@ describe('extra formats', () => {
 
   it('round-trips MicroDVD with an embedded frame rate', () => {
     const text = exportMicrodvd(makeDocument('Hi\\Nthere'), { fps: 25 })
-    expect(text.split('\r\n')[0]).toBe('{1}{1}25.000000')
+    expect(text.split('\n')[0]).toBe('{1}{1}25.000000')
     // FrameAtTime END 取前一毫秒（vfr.cpp），3000ms → 帧 74
     expect(text).toContain('{25}{74}Hi|there')
     const parsed = parseMicrodvd(text, 'sample.sub')
@@ -129,7 +129,7 @@ describe('SRT format', () => {
     )
     expect(document.cues[0].text).toBe('First line\\NSecond line')
     document.cues[0].text = '{\\b1}Bold{\\b0}\\NNext'
-    expect(exportSrt(document)).toContain('<b>Bold</b>\r\nNext')
+    expect(exportSrt(document)).toContain('<b>Bold</b>\nNext')
   })
 })
 
