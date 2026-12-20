@@ -1,5 +1,12 @@
 import type { ExportOptions, ParseOptions } from '../core/formats'
-import type { CoreCommand, CoreState, SubtitleDocument, SubtitleFormat } from '../core/types'
+import type {
+  CoreCommand,
+  CoreHistorySnapshot,
+  CoreSessionExport,
+  CoreState,
+  SubtitleDocument,
+  SubtitleFormat,
+} from '../core/types'
 
 export interface SearchSettings {
   find: string
@@ -36,6 +43,18 @@ export type CoreRequest =
   // 字段、连续同字段的时间修改、同一次视觉工具拖拽才传 true；命令类提交省略（false）→ 各自成点
   | { id: number; method: 'apply'; commands: CoreCommand[]; label: string; amend?: boolean }
   | { id: number; method: 'undo' | 'redo' }
+  // 导出当前文档与最近 limit 条撤销/重做快照（用于跨刷新自动持久化）
+  | { id: number; method: 'exportSession'; limit: number }
+  // 恢复会话：重建文档与撤销/重做栈，并应用当前选区
+  | {
+      id: number
+      method: 'importSession'
+      document: SubtitleDocument
+      history: CoreHistorySnapshot
+      selected: string[]
+      activeId: string | null
+      textSelection: { pos: number; start: number; end: number }
+    }
   | {
       id: number
       method: 'export'
@@ -62,7 +81,7 @@ export type CoreRequest =
 
 export interface CoreResponse {
   id: number
-  result?: CoreState | Uint8Array | SearchMatch[] | number
+  result?: CoreState | Uint8Array | SearchMatch[] | number | CoreSessionExport
   /**
    * 仅文本提交（视觉工具拖动逐帧改 \pos 等，或编辑框逐键输入）的增量结果：
    * 整份文档 structuredClone 在拖动时是主线程每帧最大单项开销（实测 5-13ms），

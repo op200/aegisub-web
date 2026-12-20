@@ -2,6 +2,9 @@ import { Captions } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { createPortal } from 'react-dom'
 
+import { createAppBridge, type AutomationEntry } from '../agent/appBridge'
+import type { AgentBridge } from '../agent/bridge'
+import { loadAgentUiState, updateAgentUiState } from '../agent/store'
 import {
   applyLuaPayload,
   documentExportFilters,
@@ -77,6 +80,7 @@ import { ensureSpellCheckerLoaded } from '../core/spellcheck'
 import { ensureThesaurusLoaded } from '../core/thesaurus'
 import type {
   CoreCommand,
+  CoreHistorySnapshot,
   CoreState,
   ProjectProperties,
   SubtitleAttachment,
@@ -128,12 +132,21 @@ import {
   type SearchMruLists,
 } from '../storage/recentStore'
 import {
+  loadSession,
+  saveSession,
+  SESSION_HISTORY_LIMIT,
+  type StoredSession,
+} from '../storage/sessionStore'
+import {
   fileExists,
   joinPath,
   listTree,
+  mkdir as mkdirVfs,
+  normalizePath,
   readBytes,
   readFile as readVfsFile,
   vfsDecode,
+  writeFile as writeVfsFile,
 } from '../storage/vfs'
 import { invertLightness } from './color'
 import {
@@ -147,6 +160,7 @@ import {
   type GridTagsMode,
 } from './commandRegistry'
 import { commandForShortcut, shortcutFromKeyboardEvent, type ShortcutContext } from './commands'
+import { AgentSidebar } from './components/AgentSidebar'
 import { AudioPane } from './components/AudioPane'
 import {
   AboutDialog,
@@ -187,7 +201,11 @@ import { KanjiTimerDialog } from './components/KanjiTimerDialog'
 import { LogPanel } from './components/LogPanel'
 import { MenuBar } from './components/MenuBar'
 import { PreferencesDialog } from './components/PreferencesDialog'
-import { PreviewPane, type VideoPlaybackMode } from './components/PreviewPane'
+import {
+  PreviewPane,
+  type PreviewCaptureHandle,
+  type VideoPlaybackMode,
+} from './components/PreviewPane'
 import { SpellCheckerDialog } from './components/SpellCheckerDialog'
 import { StyleEditorDialog } from './components/StyleEditorDialog'
 import { StyleManagerDialog } from './components/StyleManagerDialog'
@@ -519,6 +537,8 @@ export function App() {
   const optionsVersion = useOptionsVersion() // Preferences 提交后触发全应用重渲染
   const theme = useSystemTheme() // 自动主题：跟随系统深浅色
   const coreRef = useRef<CoreClient | null>(null)
+  // AI Agent 读取的最新状态镜像（在状态变更处同步更新，避免长任务内连续工具调用读到旧值）
+  const bridgeLatestRef = useRef<BridgeLatest | null>(null)
   const anchorRef = useRef<string | null>(null)
   const executeRef = useRef<(id: string) => void>(() => undefined)
   const [core, setCore] = useState<CoreState | null>(null)
@@ -615,13 +635,20 @@ export function App() {
   // 选择（true=强制 WebCodecs，false=强制原生，null=自动：原生失败才切 WebCodecs）
   const [videoPlaybackMode, setVideoPlaybackMode] = useState<VideoPlaybackMode | null>(null)
   const [videoDecoderOverride, setVideoDecoderOverride] = useState<boolean | null>(null)
-  const [videoAction, setVideoAction] = useState({ sequence: 0, type: '' })
+  const [videoAction, setVideoAction] = useState<{
+    sequence: number
+    type: string
+    endMs?: number
+  }>({ sequence: 0, type: '' })
   const [audioAction, setAudioAction] = useState<{
     sequence: number
     type: string
     startMs?: number
     endMs?: number
+    syncVideo?: boolean
   }>({ sequence: 0, type: '' })
+  // 音频后端是否可用（WebCodecs / 原生 <audio>）；不可用时视频播放回退 <video> 自带音轨
+  const [audioBackendAvailable, setAudioBackendAvailable] = useState(true)
   // 双击网格行的音频 ScrollToActiveLine 请求（audio_box.cpp，nonce 递增触发 Waveform 滚动）
   const [audioScrollRequest, setAudioScrollRequest] = useState<{
     seq: number
@@ -641,6 +668,12 @@ export function App() {
   }, [])
   const [busy, setBusy] = useState(false)
   const [toolbarVisible, setToolbarVisible] = useState(() => getOptionBool('App/Show Toolbar'))
+  // AI Agent 侧栏（开关/宽度走 localStorage，避免首帧闪烁）
+  const [agentOpen, setAgentOpen] = useState(() => loadAgentUiState().open)
+  const [agentWidth, setAgentWidth] = useState(() => loadAgentUiState().width)
+  const agentSashDragRef = useRef<{ startX: number; startWidth: number; current: number } | null>(
+    null,
+  )
   const [showStyleManager, setShowStyleManager] = useState(false)
   // 编辑框 Edit 按钮直达样式编辑（源码 subs_edit_box.cpp ShowModal DialogStyleEditor）
   // 句柄：源码持 AssStyle* 指针，改名不影响身份；WASM 核心的样式 id 即样式名（改名后
@@ -824,6 +857,7 @@ export function App() {
     return node
   })
   const previewMountRef = useRef<HTMLDivElement | null>(null)
+  const previewCaptureRef = useRef<PreviewCaptureHandle | null>(null)
   const previewWindowRef = useRef<Window | null>(null)
   const detachedKeyTargetRef = useRef<HTMLDivElement | null>(null)
   const [aspectOverride, setAspectOverride] = useState<number | null>(null) // video/aspect/*
@@ -912,6 +946,115 @@ export function App() {
   const loadedRef = useRef(false)
   // autosaved_commit_id 对应物：最近一次自动保存/文档替换时的 revision
   const lastAutosaveRevisionRef = useRef(0)
+  // 最近一次自动保存完成时间（Agent 修改前触发自动保存时按原间隔节流，避免短时间产生大量备份）
+  const lastAutosaveAtRef = useRef(0)
+  const autosavePromiseRef = useRef<Promise<string | null> | null>(null)
+  // 当前字幕自动持久化（文档 + 少量撤销树 + 脏标记/选区；独立于定时 AUTOSAVE 文件）
+  const sessionHydratedRef = useRef(false)
+  const startupSessionRef = useRef<StoredSession | null>(null)
+  const dirtyRef = useRef(false)
+  const selectedIdsRef = useRef<Set<string>>(new Set())
+  const activeIdRef = useRef<string | null>(null)
+  const sessionHistoryDirtyRef = useRef(true)
+  const sessionCacheRef = useRef<{
+    document: SubtitleDocument
+    history: CoreHistorySnapshot
+  } | null>(null)
+  const sessionPersistTimerRef = useRef<number | null>(null)
+  const sessionPersistRunningRef = useRef(false)
+  const sessionPersistAgainRef = useRef(false)
+  const persistSessionNowRef = useRef<() => Promise<void>>(async () => undefined)
+  const scheduleSessionPersistRef = useRef<(delay?: number) => void>(() => undefined)
+
+  const persistSessionNow = useCallback(async () => {
+    if (!loadedRef.current || !sessionHydratedRef.current) return
+    if (sessionPersistRunningRef.current) {
+      sessionPersistAgainRef.current = true
+      return
+    }
+    sessionPersistRunningRef.current = true
+    try {
+      const client = coreRef.current
+      if (!client) return
+      let cached = sessionCacheRef.current
+      if (sessionHistoryDirtyRef.current || !cached) {
+        // 先清标记再等待导出：期间若又有文档变更，core 副作用会重新置脏，下一次保存重新导出
+        sessionHistoryDirtyRef.current = false
+        const exported = await client.exportSession(SESSION_HISTORY_LIMIT)
+        cached = { document: exported.state.document, history: exported.history }
+        sessionCacheRef.current = cached
+      }
+      const session: StoredSession = {
+        version: 1,
+        updatedAt: Date.now(),
+        document: cached.document,
+        history: cached.history,
+        dirty: dirtyRef.current,
+        selected: [...selectedIdsRef.current],
+        activeId: activeIdRef.current,
+        textSelection: { ...textSelectionRef.current },
+        autosavedRevision: lastAutosaveRevisionRef.current,
+      }
+      await saveSession(session)
+    } catch {
+      // 持久化失败（隐私模式/配额不足）不影响正常编辑；保留脏标记供下次重试
+      sessionHistoryDirtyRef.current = true
+    } finally {
+      sessionPersistRunningRef.current = false
+      if (sessionPersistAgainRef.current) {
+        sessionPersistAgainRef.current = false
+        scheduleSessionPersistRef.current(0)
+      }
+    }
+  }, [])
+
+  const scheduleSessionPersist = useCallback((delay = 300) => {
+    if (!loadedRef.current || !sessionHydratedRef.current) return
+    if (sessionPersistTimerRef.current !== null) window.clearTimeout(sessionPersistTimerRef.current)
+    sessionPersistTimerRef.current = window.setTimeout(() => {
+      sessionPersistTimerRef.current = null
+      void persistSessionNowRef.current()
+    }, delay)
+  }, [])
+
+  useEffect(() => {
+    persistSessionNowRef.current = persistSessionNow
+    scheduleSessionPersistRef.current = scheduleSessionPersist
+  }, [persistSessionNow, scheduleSessionPersist])
+
+  useEffect(() => {
+    dirtyRef.current = dirty
+    selectedIdsRef.current = selectedIds
+    activeIdRef.current = activeId
+    if (!sessionHydratedRef.current) return
+    scheduleSessionPersistRef.current()
+  }, [dirty, selectedIds, activeId])
+
+  useEffect(() => {
+    if (!core || !loadedRef.current) return
+    sessionHistoryDirtyRef.current = true
+    scheduleSessionPersistRef.current()
+  }, [core])
+
+  useEffect(() => {
+    const flush = () => {
+      if (!sessionHydratedRef.current || !loadedRef.current) return
+      void persistSessionNowRef.current()
+    }
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush()
+    }
+    window.addEventListener('pagehide', flush)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      document.removeEventListener('visibilitychange', onVisibility)
+      if (sessionPersistTimerRef.current !== null) {
+        window.clearTimeout(sessionPersistTimerRef.current)
+        sessionPersistTimerRef.current = null
+      }
+    }
+  }, [])
 
   // 多语言引导（app.cpp wxLocale 初始化语义）：App/Language 或浏览器语言 →
   // 异步拉取 po → i18n 版本号通知整树重渲染；切换语言时同样经 useLocaleVersion 刷新
@@ -947,7 +1090,9 @@ export function App() {
       // structuredClone，网格变 0 行、编辑栏「未选中行」、插入行无操作
       const initial = await client.state()
       const recents = await loadRecentLists()
+      const session = await loadSession()
       if (cancelled) return
+      startupSessionRef.current = session
       setRecentLists(recents)
       setCore(initial)
       const first = initial.document.cues[0]?.id ?? null
@@ -969,21 +1114,59 @@ export function App() {
 
   // 自动保存（SubsController::AutoSave：仅当存在未自动保存的修改——autosaved_commit_id
   // 语义用 document.revision 追踪；Save on Every Change 优先，其次定时 App/Auto/Save）
+  const runAutosaveNow = useCallback(async (): Promise<string | null> => {
+    if (!loadedRef.current) return null
+    const existing = autosavePromiseRef.current
+    if (existing) return existing
+    const task = (async () => {
+      const client = coreRef.current
+      if (!client) return null
+      const state = await client.state()
+      const document = state.document
+      if (document.revision === lastAutosaveRevisionRef.current) return null
+      const name = document.sourceName || 'Untitled'
+      // 自动保存写真实 .ass 文本到 Path/Auto/Save（源码 SubtitleFormat::GetWriter(path)->WriteFile）
+      const bytes = await client.export('ass')
+      const path = await saveAutosave(name, decodeText(bytes))
+      lastAutosaveRevisionRef.current = document.revision
+      lastAutosaveAtRef.current = Date.now()
+      setStatus(`File backup saved as "${path}".`)
+      scheduleSessionPersistRef.current()
+      return path
+    })()
+    autosavePromiseRef.current = task
+    try {
+      return await task
+    } finally {
+      if (autosavePromiseRef.current === task) autosavePromiseRef.current = null
+    }
+  }, [setStatus])
+
+  // Agent 修改当前字幕或 VFS 文件前的自动保存检查点：沿用原自动保存开关与间隔，
+  // 同一间隔内最多触发一次，避免 Agent 短时间多次修改产生大量备份文件
+  const checkpointBeforeAgentMutation = useCallback(async (): Promise<void> => {
+    if (!loadedRef.current) return
+    const saveOnChange = getOptionBool('App/Auto/Save on Every Change')
+    const autoSave = getOptionBool('App/Auto/Save')
+    if (!saveOnChange && !autoSave) return
+    const intervalMs = saveOnChange
+      ? 700
+      : Math.max(1, getOptionInt('App/Auto/Save Every Seconds')) * 1000
+    if (Date.now() - lastAutosaveAtRef.current < intervalMs) return
+    const client = coreRef.current
+    if (!client) return
+    const state = await client.state()
+    const document = state.document
+    if (saveOnChange && (!document.sourceName || document.sourceName === 'untitled.ass')) return
+    if (document.revision === lastAutosaveRevisionRef.current) return
+    await runAutosaveNow()
+  }, [runAutosaveNow])
+
   useEffect(() => {
     if (!core || !loadedRef.current) return
     const document = core.document
     const save = () => {
-      if (document.revision === lastAutosaveRevisionRef.current) return
-      lastAutosaveRevisionRef.current = document.revision
-      const name = document.sourceName || 'Untitled'
-      const client = coreRef.current
-      if (!client) return
-      // 自动保存写真实 .ass 文本到 Path/Auto/Save（源码 SubtitleFormat::GetWriter(path)->WriteFile）
-      void client
-        .export('ass')
-        .then((bytes) => saveAutosave(name, decodeText(bytes)))
-        .then((path) => setStatus(`File backup saved as "${path}".`))
-        .catch(() => undefined)
+      void runAutosaveNow().catch(() => undefined)
     }
     if (getOptionBool('App/Auto/Save on Every Change')) {
       // 源码：仅已有文件名（非新建未命名）的文档才每次修改后保存
@@ -1000,7 +1183,7 @@ export function App() {
     }
     return undefined
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- optionsVersion 仅为触发重建定时器
-  }, [core, optionsVersion, setStatus])
+  }, [core, optionsVersion, runAutosaveNow])
 
   // 网格配色 → CSS 变量（Colour/Subtitle Grid，Preferences → Interface → Colors）
   // dark 主题下这些 Aegisub 亮色向配色按 HSL 亮度反相适配：背景抬升下限、前景压低上限
@@ -1197,7 +1380,7 @@ export function App() {
       if (!videoMedia || !frameRate.isLoaded()) return
       setVideoTimeMs(frameRate.timeAtFrame(frameRate.frameAtTime(startMs, 'start'), 'exact'))
     },
-    [videoMedia, frameRate],
+    [videoMedia, frameRate, setVideoTimeMs],
   )
 
   // 活动行切换标记：仅行变化时 seek（源码 OnActiveLineChanged 只由行切换触发，
@@ -1758,6 +1941,8 @@ export function App() {
       try {
         const next = await coreRef.current.apply(commands, label, amend)
         setCore(next)
+        const agent = bridgeLatestRef.current
+        if (agent) agent.core = next
         setDirty(true)
         // label 为源码 msgid（小写），经 tPlain 命中 po 翻译显示
         setStatus(tPlain(label))
@@ -1982,6 +2167,12 @@ export function App() {
     setActiveId(id)
     setSelectedIds(id ? new Set([id]) : new Set())
     anchorRef.current = id
+    const agent = bridgeLatestRef.current
+    if (agent) {
+      agent.core = state
+      agent.selectedIds = id ? new Set([id]) : new Set()
+      agent.activeId = id
+    }
     if (Number.isFinite(properties.videoZoom) && properties.videoZoom > 0) {
       setVideoWindowZoom(properties.videoZoom)
     }
@@ -2279,6 +2470,29 @@ export function App() {
     await openSubtitleHandle(file, options)
   }
 
+  // VFS 文件管理器双击 .ass/.ssa：载入编辑器。当前字幕有未保存修改时弹窗提示并拒绝打开
+  // （打开会覆盖当前文档），用户需先保存
+  const openVfsSubtitle = async (entry: { name: string; path: string }) => {
+    if (dirtyRef.current) {
+      await showMessage(
+        tPlain('Unsaved changes'),
+        tPlain(
+          'The current subtitles have unsaved changes. Save them before opening another file.',
+        ),
+      )
+      return
+    }
+    const blob = await readVfsFile(entry.path)
+    if (!blob) {
+      setStatus(tPlain('Could not open subtitles'))
+      return
+    }
+    const file = new File([blob], entry.name)
+    const ok = await openSubtitleHandle({ name: entry.name, file })
+    // 直接载入成功则关闭文件管理器；若转入 charset 对话框则保留该对话框
+    if (ok) setDialog((current) => (current === 'file-manager' ? null : current))
+  }
+
   const openSubtitlesFromVideo = async () => {
     if (!videoMedia) {
       setStatus(tPlain('No video loaded'))
@@ -2294,20 +2508,90 @@ export function App() {
     }
   }
 
-  // 会话恢复：启动后若上次关闭标签页时有打开的字幕，且 MRU 中仍能取到文件句柄，
+  // 会话恢复：优先恢复自动持久化的当前文档（含未保存修改、选区与少量撤销树）；
+  // 无会话快照时回退旧逻辑：若上次关闭标签页时有打开的字幕且 MRU 中仍能取到文件句柄，
   // 则默认重新打开（等价“打开标签页即恢复上次的 ASS”）
   const startupRestoreRef = useRef(false)
   useEffect(() => {
     if (startupRestoreRef.current || !core || !loadedRef.current) return
     startupRestoreRef.current = true
-    const name = loadLastSubtitleName()
-    if (!name) return
-    const entry = recentLists.subtitle.find((item) => item.name === name && item.file)
-    // 会话恢复只还原字幕本身：不自动载入 Project Garbage 里缓存的关联视频，
-    // 否则启动时会在用户未选择任何视频文件的情况下弹出上一视频的轨道/属性对话框
-    if (entry?.file)
-      void openSubtitleHandle({ name: entry.name, file: entry.file }, { skipLinkedFiles: true })
-    // oxlint-disable-next-line react-hooks/exhaustive-deps -- startupRestoreRef 保证仅执行一次，openSubtitleHandle 每次渲染新建
+    const restoreLastFile = () => {
+      const name = loadLastSubtitleName()
+      if (!name) {
+        sessionHydratedRef.current = true
+        scheduleSessionPersistRef.current()
+        return
+      }
+      const entry = recentLists.subtitle.find((item) => item.name === name && item.file)
+      // 会话恢复只还原字幕本身：不自动载入 Project Garbage 里缓存的关联视频，
+      // 否则启动时会在用户未选择任何视频文件的情况下弹出上一视频的轨道/属性对话框
+      if (entry?.file) {
+        void openSubtitleHandle(
+          { name: entry.name, file: entry.file },
+          { skipLinkedFiles: true },
+        ).finally(() => {
+          sessionHydratedRef.current = true
+          scheduleSessionPersistRef.current()
+        })
+      } else {
+        sessionHydratedRef.current = true
+        scheduleSessionPersistRef.current()
+      }
+    }
+    const session = startupSessionRef.current
+    if (!session) {
+      restoreLastFile()
+      return
+    }
+    void (async () => {
+      const client = coreRef.current
+      if (!client) {
+        restoreLastFile()
+        return
+      }
+      try {
+        const state = await client.importSession({
+          document: session.document,
+          history: session.history,
+          selected: session.selected ?? [],
+          activeId: session.activeId ?? null,
+          textSelection: session.textSelection ?? { pos: 0, start: 0, end: 0 },
+        })
+        applyLoadedDocument(state)
+        setDirty(session.dirty)
+        dirtyRef.current = session.dirty
+        const cues = state.document.cues
+        const valid = new Set(cues.map((cue) => cue.id))
+        const selected = (state.selected ?? []).filter((id) => valid.has(id))
+        let active =
+          state.activeId && valid.has(state.activeId) ? state.activeId : (selected[0] ?? null)
+        if (!active) active = cues[0]?.id ?? null
+        const nextSelected = selected.length ? selected : active ? [active] : []
+        setActiveId(active)
+        setSelectedIds(new Set(nextSelected))
+        anchorRef.current = active
+        const agent = bridgeLatestRef.current
+        if (agent) {
+          agent.core = state
+          agent.selectedIds = new Set(nextSelected)
+          agent.activeId = active
+        }
+        textSelectionRef.current = state.textSelection ?? { pos: 0, start: 0, end: 0 }
+        lastAutosaveRevisionRef.current = session.dirty
+          ? (session.autosavedRevision ?? Math.max(0, state.document.revision - 1))
+          : (session.autosavedRevision ?? state.document.revision)
+        setFindTextSelection(null)
+        setHistoryNonce((value) => value + 1)
+      } catch {
+        restoreLastFile()
+        return
+      }
+      sessionHydratedRef.current = true
+      sessionHistoryDirtyRef.current = true
+      sessionCacheRef.current = null
+      scheduleSessionPersistRef.current()
+    })()
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- startupRestoreRef 保证仅执行一次，openSubtitleHandle/applyLoadedDocument 每次渲染新建
   }, [core, recentLists, openSubtitleHandle])
 
   const newSubtitles = async () => {
@@ -2328,6 +2612,12 @@ export function App() {
     const id = state.document.cues[0]?.id ?? null
     setActiveId(id)
     setSelectedIds(id ? new Set([id]) : new Set())
+    const agent = bridgeLatestRef.current
+    if (agent) {
+      agent.core = state
+      agent.selectedIds = id ? new Set([id]) : new Set()
+      agent.activeId = id
+    }
     setStatus(tPlain('New subtitles'))
     // 新文档没有 Automation Scripts 引用：卸载上一文件的本地脚本
     setAutomationScripts((current) => current.filter((script) => script.isGlobal))
@@ -2396,6 +2686,12 @@ export function App() {
       const id = state.document.cues[0]?.id ?? null
       setActiveId(id)
       setSelectedIds(id ? new Set([id]) : new Set())
+      const agent = bridgeLatestRef.current
+      if (agent) {
+        agent.core = state
+        agent.selectedIds = id ? new Set([id]) : new Set()
+        agent.activeId = id
+      }
       setStatus(tPlain('Autosaved subtitles restored'))
       saveLastSubtitleName(null)
     } catch {
@@ -2422,7 +2718,10 @@ export function App() {
     }
   }
 
-  const saveSubtitles = async (format = core?.document.format) => {
+  const saveSubtitles = async (
+    format = core?.document.format,
+    options: { download?: boolean } = {},
+  ) => {
     if (!coreRef.current || !core) return
     const writable: SubtitleFormat[] = [
       'ass',
@@ -2462,24 +2761,35 @@ export function App() {
         },
         getOptionString('App/Save Charset') || 'UTF-8',
       )
+      const rawName = core.document.sourceName.replace(/^.*[\\/]/, '')
       const base =
-        core.document.sourceName
-          .replace(/\.(encore|transtation)\.txt$/i, '')
-          .replace(/\.[^.]+$/, '') || 'untitled'
+        rawName.replace(/\.(encore|transtation)\.txt$/i, '').replace(/\.[^.]+$/, '') || 'untitled'
       const extension = exportExtension(target)
-      await host.saveFile(`${base}.${extension}`, output, {
-        description: 'Subtitle',
-        accept:
-          target === 'ebu'
-            ? { 'application/octet-stream': [`.${extension}`] }
-            : { 'text/plain': [`.${extension}`] },
-      })
+      const fileName = `${base}.${extension}`
+      if (options.download) {
+        await host.saveFile(fileName, output, {
+          description: 'Subtitle',
+          accept:
+            target === 'ebu'
+              ? { 'application/octet-stream': [`.${extension}`] }
+              : { 'text/plain': [`.${extension}`] },
+        })
+        setStatus(`Saved ${fileName}`)
+      } else {
+        const rawDir = getOptionString('Path/Subtitles Save').trim() || '/subtitles_save'
+        const saveDir = normalizePath(vfsDecode(rawDir))
+        await mkdirVfs(saveDir)
+        const targetPath = joinPath(saveDir, fileName)
+        await writeVfsFile(targetPath, output)
+        setStatus(`Saved ${targetPath}`)
+      }
       setDirty(false)
+      dirtyRef.current = false
       // Save()：手动保存后视为已自动保存（autosaved_commit_id = saved_commit_id）
       lastAutosaveRevisionRef.current = core.document.revision
       // 保存后打断撤销合并链（subs_controller.cpp：saved_commit_id 使下一次提交不合并）
       coreRef.current.markSaved()
-      setStatus(`Saved ${base}.${extension}`)
+      scheduleSessionPersistRef.current(0)
     } catch (error) {
       setStatus(error instanceof Error ? error.message : tPlain('Could not save subtitles'))
     }
@@ -3547,10 +3857,34 @@ export function App() {
     setStatus(tPlain('Audio closed'))
   }
 
-  const sendVideoAction = (type: string) =>
-    setVideoAction((current) => ({ sequence: current.sequence + 1, type }))
-  const sendAudioAction = (type: string, range?: { startMs: number; endMs: number }) =>
+  const sendVideoAction = (type: string, range?: { endMs?: number }) =>
+    setVideoAction((current) => ({ sequence: current.sequence + 1, type, ...range }))
+  const sendAudioAction = (type: string, range?: { startMs: number; endMs?: number }) =>
     setAudioAction((current) => ({ sequence: current.sequence + 1, type, ...range }))
+  // 一次性动作消费后清空 type（保留递增 sequence），避免 Fast Refresh 重挂载/依赖变化时重放导致自动播放
+  const consumeVideoAction = useCallback((sequence: number) => {
+    setVideoAction((current) =>
+      current.sequence === sequence && current.type ? { ...current, type: '' } : current,
+    )
+  }, [])
+  const consumeAudioAction = useCallback((sequence: number) => {
+    setAudioAction((current) =>
+      current.sequence === sequence && current.type ? { ...current, type: '' } : current,
+    )
+  }, [])
+  // 视频播放出声统一走音频栏的共享播放器（对齐桌面 VideoController → AudioController）
+  const handleVideoAudioPlay = useCallback((startMs: number, endMs: number | null) => {
+    setAudioAction((current) => ({
+      sequence: current.sequence + 1,
+      type: 'play-range',
+      startMs,
+      endMs: endMs ?? undefined,
+      syncVideo: true,
+    }))
+  }, [])
+  const handleVideoAudioStop = useCallback(() => {
+    setAudioAction((current) => ({ sequence: current.sequence + 1, type: 'stop' }))
+  }, [])
 
   // 设置项局部更新（查找/替换对话框）
   const patchFindSettings = (patch: Partial<SearchReplaceSettings>) =>
@@ -3759,6 +4093,12 @@ export function App() {
       setSelectedIds(new Set(next.selected))
       setActiveId(next.activeId)
       anchorRef.current = next.activeId
+      const agent = bridgeLatestRef.current
+      if (agent) {
+        agent.core = next
+        agent.selectedIds = new Set(next.selected)
+        agent.activeId = next.activeId
+      }
       // 文本选区/光标随条目恢复，交由 EditPanel 按 nonce 应用
       setHistoryNonce((value) => value + 1)
     },
@@ -3770,6 +4110,12 @@ export function App() {
       setSelectedIds(new Set(next.selected))
       setActiveId(next.activeId)
       anchorRef.current = next.activeId
+      const agent = bridgeLatestRef.current
+      if (agent) {
+        agent.core = next
+        agent.selectedIds = new Set(next.selected)
+        agent.activeId = next.activeId
+      }
       setHistoryNonce((value) => value + 1)
     },
     openSubtitles,
@@ -3779,7 +4125,7 @@ export function App() {
       setDialog('paste-over')
     },
     newSubtitles,
-    saveSubtitles: (format) => saveSubtitles(format),
+    saveSubtitles: (format, options) => saveSubtitles(format, options),
     openVideo,
     closeVideo,
     openAudio,
@@ -3955,6 +4301,221 @@ export function App() {
     return Boolean(ctx && def?.checked?.(ctx))
   }
 
+  // AI Agent bridge：通过 ref 读取最新状态，长任务期间不取旧值；bridge 在 effect 中创建一次
+  const agentBridgeRef = useRef<AgentBridge | null>(null)
+  type BridgeLatest = {
+    core: CoreState | null
+    selectedIds: Set<string>
+    activeId: string | null
+    videoMedia: MediaSource | null
+    audioMedia: MediaSource | null
+    videoTimeMs: number
+    audioTimeMs: number
+    videoDurationMs: number
+    audioDurationMs: number
+    frameRate: Framerate
+    frameCount: number
+    keyframes: number[]
+    keyframesFromFile: boolean
+    timecodesFromFile: boolean
+    videoIntrinsicSize: { width: number; height: number }
+    videoColorspace: YcbcrColorspace
+    displayMode: DisplayMode
+    videoPlaybackMode: VideoPlaybackMode | null
+    automationScripts: LoadedAutomationEntry[]
+    dialog: DialogKind | null
+    isCommandEnabled: (id: string) => boolean
+    isCommandChecked: (id: string) => boolean
+    apply: (commands: CoreCommand[], label: string) => Promise<CoreState | null>
+    undo: () => Promise<void>
+    redo: () => Promise<void>
+    executeCommand: (id: string) => void
+    setSelection: (ids: string[], nextActive: string | null) => void
+    setAutomationScripts: (entries: AutomationEntry[]) => void
+    persistLocalAutomationScripts: (entries: AutomationEntry[]) => void
+    createAgentHost: (log: string[]) => AutomationHost
+    openSubtitleFromBytes: (
+      name: string,
+      bytes: Uint8Array,
+      format: SubtitleFormat,
+    ) => Promise<boolean>
+    setVideoTimeMs: (ms: number) => void
+    setAudioTimeMs: (ms: number) => void
+    sendVideoAction: (action: 'play' | 'stop' | 'toggle', range?: { endMs?: number }) => void
+    sendAudioAction: (action: string, range?: { startMs: number; endMs?: number }) => void
+    setStatus: (message: string) => void
+    beforeAgentMutation: () => Promise<void>
+  }
+  useEffect(() => {
+    bridgeLatestRef.current = {
+      core,
+      selectedIds: selectedSet,
+      activeId,
+      videoMedia,
+      audioMedia,
+      videoTimeMs,
+      audioTimeMs,
+      videoDurationMs,
+      audioDurationMs,
+      frameRate,
+      frameCount,
+      keyframes: activeKeyframes,
+      keyframesFromFile,
+      timecodesFromFile,
+      videoIntrinsicSize,
+      videoColorspace,
+      displayMode,
+      videoPlaybackMode,
+      automationScripts,
+      dialog,
+      isCommandEnabled,
+      isCommandChecked,
+      apply: async (commands, label) => {
+        const next = await apply(commands, label)
+        if (next) {
+          const current = bridgeLatestRef.current
+          if (current) current.core = next
+        }
+        return next
+      },
+      undo: () => api.undo(),
+      redo: () => api.redo(),
+      executeCommand: (id) => executeRef.current(id),
+      setSelection: (ids, nextActive) => {
+        setSelectedIds(new Set(ids))
+        setActiveId(nextActive)
+        anchorRef.current = nextActive
+        const current = bridgeLatestRef.current
+        if (current) {
+          current.selectedIds = new Set(ids)
+          current.activeId = nextActive
+        }
+      },
+      setAutomationScripts: (entries) => {
+        setAutomationScripts(entries as LoadedAutomationEntry[])
+        const current = bridgeLatestRef.current
+        if (current) current.automationScripts = entries
+      },
+      persistLocalAutomationScripts: (entries) => {
+        persistLocalAutomationScripts(entries as LoadedAutomationEntry[])
+      },
+      createAgentHost: (log) => ({
+        showDialog: (spec) =>
+          new Promise<DialogResponseLike>((resolve) => setLuaDialog({ spec, resolve })),
+        setProgress: () => undefined,
+        setTask: () => undefined,
+        setTitle: () => undefined,
+        isCancelled: () => false,
+        log: (message) => {
+          log.push(message)
+          logInfo('automation', message)
+        },
+        textExtents: (style, text) => measureLuaTextExtents(style, text),
+        setStatusText: (text) => setStatus(text),
+        videoSize: () => luaVideoSize(),
+        frameFromMs: (ms) => luaFrameFromMs(ms),
+        msFromFrame: (frame) => luaMsFromFrame(frame),
+        openFileDialog: async ({ title, wildcard }) => {
+          const extensions = [...wildcard.matchAll(/\*\.[a-z0-9]+/gi)].map((match) =>
+            match[0].slice(1),
+          )
+          const file = await host.openFile([
+            {
+              description: title || 'Files',
+              accept: extensions.length
+                ? { 'application/octet-stream': extensions }
+                : { '*/*': [] },
+            },
+          ])
+          return file ? [file.name] : null
+        },
+        saveFileDialog: ({ title, defaultFile }) =>
+          new Promise<string | null>((resolve) =>
+            setSaveFilePrompt({ title: title || 'Save', initial: defaultFile, resolve }),
+          ),
+      }),
+      openSubtitleFromBytes: (name, bytes, format) =>
+        finishOpenSubtitle(
+          { name, size: bytes.byteLength },
+          bytes,
+          'utf-8',
+          format,
+          undefined,
+          true,
+        ),
+      setVideoTimeMs: (ms) => {
+        setVideoTimeMs(ms)
+        const current = bridgeLatestRef.current
+        if (current) current.videoTimeMs = ms
+      },
+      setAudioTimeMs: (ms) => {
+        setAudioTimeMs(ms)
+        const current = bridgeLatestRef.current
+        if (current) current.audioTimeMs = ms
+      },
+      sendVideoAction: (action) => sendVideoAction(action),
+      sendAudioAction: (action, range) => sendAudioAction(action, range),
+      setStatus: (message) => setStatus(message),
+      beforeAgentMutation: checkpointBeforeAgentMutation,
+    }
+  })
+  useEffect(() => {
+    const latest = (): BridgeLatest => {
+      const value = bridgeLatestRef.current
+      if (!value) throw new Error('Agent bridge is not ready')
+      return value
+    }
+    agentBridgeRef.current = createAppBridge({
+      getCore: () => latest().core,
+      getSelectedIds: () => [...latest().selectedIds],
+      getActiveId: () => latest().activeId,
+      setSelection: (ids, nextActive) => latest().setSelection(ids, nextActive),
+      apply: (commands, label) => latest().apply(commands, label),
+      undo: () => latest().undo(),
+      redo: () => latest().redo(),
+      executeCommand: (id) => latest().executeCommand(id),
+      isCommandEnabled: (id) => latest().isCommandEnabled(id),
+      isCommandChecked: (id) => latest().isCommandChecked(id),
+      getAutomationScripts: () => latest().automationScripts as AutomationEntry[],
+      setAutomationScripts: (entries) => latest().setAutomationScripts(entries),
+      persistLocalAutomationScripts: (entries) => latest().persistLocalAutomationScripts(entries),
+      createAgentHost: (log) => latest().createAgentHost(log),
+      openSubtitleFromBytes: (name, bytes, format) =>
+        latest().openSubtitleFromBytes(name, bytes, format),
+      getVideoMedia: () => latest().videoMedia,
+      getAudioMedia: () => latest().audioMedia,
+      getVideoTimeMs: () => latest().videoTimeMs,
+      getAudioTimeMs: () => latest().audioTimeMs,
+      getVideoDurationMs: () => latest().videoDurationMs,
+      getAudioDurationMs: () => latest().audioDurationMs,
+      getFrameRate: () => latest().frameRate,
+      getFrameCount: () => latest().frameCount,
+      getKeyframes: () => latest().keyframes,
+      getKeyframesFromFile: () => latest().keyframesFromFile,
+      getTimecodesFromFile: () => latest().timecodesFromFile,
+      getVideoIntrinsicSize: () => {
+        const media = latest().videoMedia
+        if (media?.dummy) return { width: media.dummy.width, height: media.dummy.height }
+        return latest().videoIntrinsicSize
+      },
+      getVideoColorspace: () => latest().videoColorspace,
+      getDisplayMode: () => latest().displayMode,
+      getVideoPlaybackMode: () => latest().videoPlaybackMode,
+      setVideoTime: (ms) => latest().setVideoTimeMs(ms),
+      setAudioTime: (ms) => latest().setAudioTimeMs(ms),
+      sendVideoAction: (action) => latest().sendVideoAction(action),
+      sendAudioAction: (action, range) => latest().sendAudioAction(action, range),
+      getDialog: () => latest().dialog,
+      setStatus: (message) => latest().setStatus(message),
+      captureVideoFrame: async (kind, timeMs) => {
+        const handle = previewCaptureRef.current
+        if (!handle) return null
+        return await handle.captureFrameCanvas(kind, timeMs)
+      },
+      beforeAgentMutation: () => latest().beforeAgentMutation(),
+    })
+  }, [])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
@@ -3964,6 +4525,14 @@ export function App() {
       // 因此按 DOM 里是否存在打开的对话框判断。放行后浏览器原生 Ctrl+C 才能复制选区，
       // 否则会被 Default 上下文的 edit/line/copy 命中并 preventDefault
       if (document.querySelector('.app-dialog')) return
+      // Agent 栏（web 独有面板）与主窗口字幕栏分离：焦点在其内部时（含拖选消息文本后
+      // 焦点落在 tabindex=-1 的 aside 上）不派发主窗口快捷键，否则 Ctrl+C 会命中
+      // Default 上下文的 edit/line/copy 把所选字幕行写进剪贴板
+      if (
+        target.closest('.agent-sidebar, .agent-sash') ||
+        document.activeElement?.closest('.agent-sidebar, .agent-sash')
+      )
+        return
       // 编辑守卫只拦文本输入类（源码 wxTextCtrl 全消费）；range/checkbox/radio 在
       // wxSLIDER/wxCHKBUTTON 语义下仅消费自身导航键、其余键向上传播（wx 事件 Skip）
       const editing = target.matches(
@@ -4064,265 +4633,347 @@ export function App() {
           onCommand={executeCommand}
           isCommandEnabled={isCommandEnabled}
           isCommandChecked={isCommandChecked}
+          agentOpen={agentOpen}
+          onToggleAgent={() => {
+            setAgentOpen((open) => {
+              const next = !open
+              updateAgentUiState({ open: next })
+              return next
+            })
+          }}
         />
       )}
-      <div
-        className="workspace"
-        style={
-          displayMode === 'full' || displayMode === 'video_subs'
-            ? {
-                // video_box.cpp 挂靠 TopSizer proportion 0：视频栏高度=精确最小高（display+56），
-                // 多余空间全给 Grid（proportion 1）；窗口放不下时 wx 靠 frame 最小尺寸强制窗口变大
-                // （永不压缩视频栏），浏览器侧由 .workspace 的 overflow:auto 滚动到达（见 styles.css）。
-                // 未载入视频时占位面板已按 1080p 预留同一高度，故空/有视频共用同一行高
-                gridTemplateRows: isPortraitLayout
-                  ? `min(${videoLayout.panelHeight}px, calc(100dvh - 194px)) minmax(120px, 1fr)`
-                  : `minmax(${videoLayout.panelHeight}px, min-content) minmax(120px, 1fr)`,
-              }
-            : undefined
-        }
-      >
-        <div className="top-workspace">
-          {(displayMode === 'full' || displayMode === 'video_subs') && (
+      <div className="app-body" style={{ '--agent-width': `${agentWidth}px` } as CSSProperties}>
+        <div
+          className="workspace"
+          style={
+            displayMode === 'full' || displayMode === 'video_subs'
+              ? {
+                  // video_box.cpp 挂靠 TopSizer proportion 0：视频栏高度=精确最小高（display+56），
+                  // 多余空间全给 Grid（proportion 1）；窗口放不下时 wx 靠 frame 最小尺寸强制窗口变大
+                  // （永不压缩视频栏），浏览器侧由 .workspace 的 overflow:auto 滚动到达（见 styles.css）。
+                  // 未载入视频时占位面板已按 1080p 预留同一高度，故空/有视频共用同一行高
+                  gridTemplateRows: isPortraitLayout
+                    ? `min(${videoLayout.panelHeight}px, calc(100dvh - 194px)) minmax(120px, 1fr)`
+                    : `minmax(${videoLayout.panelHeight}px, min-content) minmax(120px, 1fr)`,
+                }
+              : undefined
+          }
+        >
+          <div className="top-workspace">
+            {(displayMode === 'full' || displayMode === 'video_subs') && (
+              <div
+                className="preview-host-mount"
+                style={videoDetached ? { display: 'none' } : { display: 'contents' }}
+                ref={(node) => {
+                  previewMountRef.current = node
+                  if (node && !videoDetached && previewHost.parentNode !== node)
+                    node.appendChild(previewHost)
+                }}
+              >
+                {createPortal(
+                  // video/detach 时该 portal host 被搬进独立窗口；挂靠时 display:contents
+                  // 让 .preview-panel 继续直接作为 top-workspace 的 flex 子项
+                  <PreviewPane
+                    document={core.document}
+                    media={videoMedia}
+                    currentTimeMs={videoTimeMs}
+                    activeCue={selectedCue}
+                    onTimeChange={setVideoTimeMs}
+                    onDurationChange={setVideoDurationMs}
+                    onOpenMedia={() => void openVideo()}
+                    mediaAction={videoAction}
+                    onCommand={executeCommand}
+                    onPatchCue={(id, patch, label, amend) =>
+                      apply([{ type: 'updateCue', id, patch }], label, amend)
+                    }
+                    onPatchCues={(patches, label, amend) =>
+                      apply(
+                        patches.map(({ id, patch }) => ({ type: 'updateCue', id, patch })),
+                        label,
+                        amend,
+                      )
+                    }
+                    selectedCues={selectedCues}
+                    onVisualSelect={visualSelectCue}
+                    onVisualSetActive={visualSetActiveCue}
+                    onVisualDeselect={visualDeselectCue}
+                    onPatchStyle={(id, patch, label) =>
+                      void apply([{ type: 'updateStyle', id, patch }], label)
+                    }
+                    isCommandEnabled={isCommandEnabled}
+                    isCommandChecked={isCommandChecked}
+                    windowZoom={previewZoom}
+                    devicePixelRatio={devicePixelRatioValue}
+                    onWindowZoomChange={changeVideoZoom}
+                    onIntrinsicSizeChange={setIntrinsicSizeStable}
+                    localFontsEpoch={localFontsEpoch}
+                    onLocalFontsAuthorize={() => setLocalFontsEpoch((epoch) => epoch + 1)}
+                    intrinsicWidth={previewIntrinsic.width}
+                    intrinsicHeight={previewIntrinsic.height}
+                    overscan={videoOverscan}
+                    keyframes={activeKeyframes}
+                    currentFrame={currentFrame}
+                    frameRate={frameRate}
+                    frameCount={frameCount}
+                    onDetectedFps={setDetectedFps}
+                    onPlaybackModeChange={setVideoPlaybackMode}
+                    decoderOverride={videoDecoderOverride}
+                    videoColorspace={videoColorspace}
+                    playbackGain={playbackGain}
+                    externalAudio={!!audioMedia && audioBackendAvailable}
+                    onVideoAudioPlay={handleVideoAudioPlay}
+                    onVideoAudioStop={handleVideoAudioStop}
+                    onActionConsumed={consumeVideoAction}
+                    captureHandleRef={previewCaptureRef}
+                    onKeyframesChange={(list) => {
+                      // WebCodecs 读流上报的也是时间（ms）；统一走派生换算，文件关键帧优先。
+                      // 后台解复用扫描是全量索引（ffms2 语义）：进行中或已有完整结果时，
+                      // 不得被 WebCodecs 渐进列表（只覆盖已读流片段）覆盖——扫描失败才作回退
+                      if (keyframesFromFile) return
+                      const scan = videoScanRef.current
+                      if (scan && scan.id === keyframeScanIdRef.current) {
+                        if (!scan.done || scan.keyframeTimes.length > 0) return
+                      }
+                      setVideoKeyframeTimes(list)
+                      // 写入关键帧缓存（覆盖解复用扫描未覆盖的 WebCodecs-only 路径）
+                      if (videoMedia?.file && list.length > 0)
+                        void storeCachedKeyframes(
+                          videoMedia.file,
+                          list,
+                          undefined,
+                          videoMedia.videoStreamIndex,
+                        )
+                    }}
+                    // video_display.cpp FitClientSizeToVideo：SetMinClientSize = SetMaxClientSize =
+                    // video×zoom → 显示框锁定尺寸，窗口变窄也不收缩（flex-shrink: 0），溢出由窗口裁剪。
+                    // 无视频的占位面板保持可收缩（basis 撑开、shrink 挤压）；移动端走 styles.css 的
+                    // 固定高度预览布局（@media 覆盖），不传内联尺寸
+                    style={
+                      videoDetached || isPortraitLayout
+                        ? undefined
+                        : videoMedia
+                          ? { flexBasis: `${videoLayout.panelWidth}px`, flexShrink: 0 }
+                          : { flexBasis: `${videoLayout.panelWidth}px` }
+                    }
+                  />,
+                  previewHost,
+                )}
+              </div>
+            )}
             <div
-              className="preview-host-mount"
-              style={videoDetached ? { display: 'none' } : { display: 'contents' }}
-              ref={(node) => {
-                previewMountRef.current = node
-                if (node && !videoDetached && previewHost.parentNode !== node)
-                  node.appendChild(previewHost)
-              }}
+              className="right-workspace"
+              style={rightWorkspaceRows ? { gridTemplateRows: rightWorkspaceRows } : undefined}
             >
-              {createPortal(
-                // video/detach 时该 portal host 被搬进独立窗口；挂靠时 display:contents
-                // 让 .preview-panel 继续直接作为 top-workspace 的 flex 子项
-                <PreviewPane
-                  document={core.document}
-                  media={videoMedia}
-                  currentTimeMs={videoTimeMs}
-                  activeCue={selectedCue}
-                  onTimeChange={setVideoTimeMs}
-                  onDurationChange={setVideoDurationMs}
-                  onOpenMedia={() => void openVideo()}
-                  mediaAction={videoAction}
-                  onCommand={executeCommand}
-                  onPatchCue={(id, patch, label, amend) =>
-                    apply([{ type: 'updateCue', id, patch }], label, amend)
-                  }
-                  onPatchCues={(patches, label, amend) =>
-                    apply(
-                      patches.map(({ id, patch }) => ({ type: 'updateCue', id, patch })),
-                      label,
-                      amend,
-                    )
-                  }
+              {audioMedia && (
+                <AudioPane
+                  hidden={!showAudioBox}
+                  onBackendChange={setAudioBackendAvailable}
+                  onActionConsumed={consumeAudioAction}
+                  media={audioMedia}
+                  durationMs={audioDurationMs}
+                  currentTimeMs={audioTimeMs}
+                  videoTimeMs={videoMedia ? videoTimeMs : null}
+                  selectedCue={selectedCue}
                   selectedCues={selectedCues}
-                  onVisualSelect={visualSelectCue}
-                  onVisualSetActive={visualSetActiveCue}
-                  onVisualDeselect={visualDeselectCue}
-                  onPatchStyle={(id, patch, label) =>
-                    void apply([{ type: 'updateStyle', id, patch }], label)
-                  }
+                  cues={core.document.cues}
+                  keyframes={activeKeyframes}
+                  fps={frameRate.isLoaded() ? frameRate.fps() : DEFAULT_FPS}
+                  frameRate={frameRate}
+                  karaokeMode={audioOptions.karaoke}
+                  view={audioView}
+                  options={audioOptions}
+                  playing={audioPlaying}
+                  onViewChange={setAudioView}
+                  onPlayingChange={setAudioPlaying}
                   isCommandEnabled={isCommandEnabled}
                   isCommandChecked={isCommandChecked}
-                  windowZoom={previewZoom}
-                  devicePixelRatio={devicePixelRatioValue}
-                  onWindowZoomChange={changeVideoZoom}
-                  onIntrinsicSizeChange={setIntrinsicSizeStable}
-                  localFontsEpoch={localFontsEpoch}
-                  onLocalFontsAuthorize={() => setLocalFontsEpoch((epoch) => epoch + 1)}
-                  intrinsicWidth={previewIntrinsic.width}
-                  intrinsicHeight={previewIntrinsic.height}
-                  overscan={videoOverscan}
-                  keyframes={activeKeyframes}
-                  currentFrame={currentFrame}
-                  frameRate={frameRate}
-                  frameCount={frameCount}
-                  onDetectedFps={setDetectedFps}
-                  onPlaybackModeChange={setVideoPlaybackMode}
-                  decoderOverride={videoDecoderOverride}
-                  videoColorspace={videoColorspace}
-                  playbackGain={playbackGain}
-                  onKeyframesChange={(list) => {
-                    // WebCodecs 读流上报的也是时间（ms）；统一走派生换算，文件关键帧优先。
-                    // 后台解复用扫描是全量索引（ffms2 语义）：进行中或已有完整结果时，
-                    // 不得被 WebCodecs 渐进列表（只覆盖已读流片段）覆盖——扫描失败才作回退
-                    if (keyframesFromFile) return
-                    const scan = videoScanRef.current
-                    if (scan && scan.id === keyframeScanIdRef.current) {
-                      if (!scan.done || scan.keyframeTimes.length > 0) return
-                    }
-                    setVideoKeyframeTimes(list)
-                    // 写入关键帧缓存（覆盖解复用扫描未覆盖的 WebCodecs-only 路径）
-                    if (videoMedia?.file && list.length > 0)
-                      void storeCachedKeyframes(
-                        videoMedia.file,
-                        list,
-                        undefined,
-                        videoMedia.videoStreamIndex,
-                      )
-                  }}
-                  // video_display.cpp FitClientSizeToVideo：SetMinClientSize = SetMaxClientSize =
-                  // video×zoom → 显示框锁定尺寸，窗口变窄也不收缩（flex-shrink: 0），溢出由窗口裁剪。
-                  // 无视频的占位面板保持可收缩（basis 撑开、shrink 挤压）；移动端走 styles.css 的
-                  // 固定高度预览布局（@media 覆盖），不传内联尺寸
-                  style={
-                    videoDetached || isPortraitLayout
-                      ? undefined
-                      : videoMedia
-                        ? { flexBasis: `${videoLayout.panelWidth}px`, flexShrink: 0 }
-                        : { flexBasis: `${videoLayout.panelWidth}px` }
+                  onSeek={setAudioTimeMs}
+                  onVideoSeek={setVideoTimeMs}
+                  mediaAction={audioAction}
+                  scrollToActiveLine={audioScrollRequest.seq}
+                  scrollToActiveLineMode={audioScrollRequest.mode}
+                  scrollBy={audioScrollBy}
+                  onDurationChange={setAudioDurationMs}
+                  onCommand={executeCommand}
+                  onPlaybackGainChange={setPlaybackGain}
+                  onPatchCue={(id, patch, label) =>
+                    apply([{ type: 'updateCue', id, patch }], label)
                   }
-                />,
-                previewHost,
+                />
               )}
-            </div>
-          )}
-          <div
-            className="right-workspace"
-            style={rightWorkspaceRows ? { gridTemplateRows: rightWorkspaceRows } : undefined}
-          >
-            {showAudioBox && (
-              <AudioPane
-                media={audioMedia}
-                durationMs={audioDurationMs}
-                currentTimeMs={audioTimeMs}
-                videoTimeMs={videoMedia ? videoTimeMs : null}
-                selectedCue={selectedCue}
-                selectedCues={selectedCues}
-                cues={core.document.cues}
-                keyframes={activeKeyframes}
-                fps={frameRate.isLoaded() ? frameRate.fps() : DEFAULT_FPS}
+              {!isPortraitLayout && showAudioBox && (
+                <div
+                  className="audio-sash"
+                  role="separator"
+                  aria-orientation="horizontal"
+                  aria-label={tPlain('Audio box resize sash')}
+                  onPointerDown={(event) => {
+                    if (event.button !== 0) return
+                    // OnSashDrag：new_height = min(dragRect.height, 父窗口高 - 1)；
+                    // 上限按 EditPanel 保留 150px（源码 sizer min size 防挤没）
+                    const workspace = event.currentTarget.parentElement
+                    audioSashDragRef.current = {
+                      startY: event.clientY,
+                      startHeight: audioBoxHeight,
+                      maxHeight: Math.max(120, (workspace?.clientHeight ?? 600) - 154),
+                      current: audioBoxHeight,
+                    }
+                    event.currentTarget.setPointerCapture(event.pointerId)
+                  }}
+                  onPointerMove={(event) => {
+                    const drag = audioSashDragRef.current
+                    if (!drag) return
+                    const height = Math.round(
+                      Math.max(
+                        80,
+                        Math.min(drag.startHeight + event.clientY - drag.startY, drag.maxHeight),
+                      ),
+                    )
+                    drag.current = height
+                    setAudioBoxHeight(height)
+                  }}
+                  onPointerUp={() => {
+                    const drag = audioSashDragRef.current
+                    if (!drag) return
+                    audioSashDragRef.current = null
+                    // OPT_SET("Audio/Display Height")：拖动结束后持久化
+                    setOption('Audio/Display Height', drag.current)
+                  }}
+                  onPointerCancel={() => {
+                    audioSashDragRef.current = null
+                  }}
+                />
+              )}
+              <EditPanel
+                cue={selectedCue}
+                styles={core.document.styles}
+                actors={actorValues}
+                effects={effectValues}
                 frameRate={frameRate}
-                karaokeMode={audioOptions.karaoke}
-                view={audioView}
-                options={audioOptions}
-                playing={audioPlaying}
-                onViewChange={setAudioView}
-                onPlayingChange={setAudioPlaying}
-                isCommandEnabled={isCommandEnabled}
-                isCommandChecked={isCommandChecked}
-                onSeek={setAudioTimeMs}
-                onVideoSeek={setVideoTimeMs}
-                mediaAction={audioAction}
-                scrollToActiveLine={audioScrollRequest.seq}
-                scrollToActiveLineMode={audioScrollRequest.mode}
-                scrollBy={audioScrollBy}
-                onDurationChange={setAudioDurationMs}
-                onCommand={executeCommand}
-                onPlaybackGainChange={setPlaybackGain}
-                onPatchCue={(id, patch, label) => apply([{ type: 'updateCue', id, patch }], label)}
-              />
-            )}
-            {!isPortraitLayout && showAudioBox && (
-              <div
-                className="audio-sash"
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label={tPlain('Audio box resize sash')}
-                onPointerDown={(event) => {
-                  if (event.button !== 0) return
-                  // OnSashDrag：new_height = min(dragRect.height, 父窗口高 - 1)；
-                  // 上限按 EditPanel 保留 150px（源码 sizer min size 防挤没）
-                  const workspace = event.currentTarget.parentElement
-                  audioSashDragRef.current = {
-                    startY: event.clientY,
-                    startHeight: audioBoxHeight,
-                    maxHeight: Math.max(120, (workspace?.clientHeight ?? 600) - 154),
-                    current: audioBoxHeight,
-                  }
-                  event.currentTarget.setPointerCapture(event.pointerId)
-                }}
-                onPointerMove={(event) => {
-                  const drag = audioSashDragRef.current
-                  if (!drag) return
-                  const height = Math.round(
-                    Math.max(
-                      80,
-                      Math.min(drag.startHeight + event.clientY - drag.startY, drag.maxHeight),
-                    ),
+                frameMode={frameMode && frameRate.isLoaded()}
+                onFrameModeChange={setFrameMode}
+                onCommit={(patch, label, amend) => {
+                  // subs_edit_box.cpp SetSelectedRows：编辑框任一字段都作用于选中集合的全部行
+                  // （无选中时 selectedCues 回退活动行）；一次 apply 内多条命令 = 一个撤销点；
+                  // amend 由 EditPanel 按源码判定（同描述/同时间字段）后下发
+                  if (selectedCues.length === 0) return
+                  void apply(
+                    selectedCues.map((cue) => ({ type: 'updateCue', id: cue.id, patch })),
+                    label,
+                    amend,
                   )
-                  drag.current = height
-                  setAudioBoxHeight(height)
                 }}
-                onPointerUp={() => {
-                  const drag = audioSashDragRef.current
-                  if (!drag) return
-                  audioSashDragRef.current = null
-                  // OPT_SET("Audio/Display Height")：拖动结束后持久化
-                  setOption('Audio/Display Height', drag.current)
+                onCommand={executeCommand}
+                isCommandEnabled={isCommandEnabled}
+                onEditStyle={() =>
+                  setEditingStyleHandle(
+                    activeStyle ? { id: activeStyle.id, name: activeStyle.name } : null,
+                  )
+                }
+                onTextSelection={(pos, start, end) => {
+                  textSelectionRef.current = { pos, start, end }
+                  // 命中回写编辑框选区后，随后的真实选区变更清除覆盖值
+                  setFindTextSelection((current) => (current === null ? current : null))
+                  coreRef.current?.notifyTextSelection(pos, start, end)
+                  scheduleSessionPersistRef.current()
                 }}
-                onPointerCancel={() => {
-                  audioSashDragRef.current = null
-                }}
+                textSelection={findTextSelection ?? core.textSelection}
+                historyNonce={historyNonce}
               />
-            )}
-            <EditPanel
-              cue={selectedCue}
-              styles={core.document.styles}
-              actors={actorValues}
-              effects={effectValues}
-              frameRate={frameRate}
-              frameMode={frameMode && frameRate.isLoaded()}
-              onFrameModeChange={setFrameMode}
-              onCommit={(patch, label, amend) => {
-                // subs_edit_box.cpp SetSelectedRows：编辑框任一字段都作用于选中集合的全部行
-                // （无选中时 selectedCues 回退活动行）；一次 apply 内多条命令 = 一个撤销点；
-                // amend 由 EditPanel 按源码判定（同描述/同时间字段）后下发
-                if (selectedCues.length === 0) return
-                void apply(
-                  selectedCues.map((cue) => ({ type: 'updateCue', id: cue.id, patch })),
-                  label,
-                  amend,
-                )
-              }}
-              onCommand={executeCommand}
-              isCommandEnabled={isCommandEnabled}
-              onEditStyle={() =>
-                setEditingStyleHandle(
-                  activeStyle ? { id: activeStyle.id, name: activeStyle.name } : null,
-                )
-              }
-              onTextSelection={(pos, start, end) => {
-                textSelectionRef.current = { pos, start, end }
-                // 命中回写编辑框选区后，随后的真实选区变更清除覆盖值
-                setFindTextSelection((current) => (current === null ? current : null))
-                coreRef.current?.notifyTextSelection(pos, start, end)
-              }}
-              textSelection={findTextSelection ?? core.textSelection}
-              historyNonce={historyNonce}
-            />
+            </div>
           </div>
+          <SubtitleGrid
+            cues={core.document.cues}
+            activeId={activeId}
+            selectedIds={selectedSet}
+            currentTimeMs={videoTimeMs}
+            textMode={gridTags}
+            frameRate={frameRate}
+            frameMode={frameMode && frameRate.isLoaded()}
+            hasVideo={!!videoMedia}
+            onSelect={selectCue}
+            onSelectRange={selectRange}
+            getAnchorId={() => anchorRef.current}
+            onActivate={(cue) => {
+              selectOnly(cue.id)
+              // base_grid.cpp 双击：audioBox->ScrollToActiveLine()（无条件，不受
+              // Audio/Auto/Scroll 开关限制）+ videoController->JumpToTime(dlg->Start)
+              // （START 帧语义）
+              setAudioScrollRequest((current) => ({ seq: current.seq + 1, mode: 'range' }))
+              seekVideoToLineStart(cue.startMs)
+            }}
+            // alt+方向键仅移活动行：锚点行随活动行更新（OnActiveLineChanged → extendRow）
+            onSetActive={(id) => {
+              setActiveId(id)
+              anchorRef.current = id
+            }}
+            onCommand={executeCommand}
+            isCommandEnabled={isCommandEnabled}
+            scrollRestore={gridScrollRestore}
+            onScrollRowChange={setGridScrollRow}
+          />
         </div>
-        <SubtitleGrid
-          cues={core.document.cues}
-          activeId={activeId}
-          selectedIds={selectedSet}
-          currentTimeMs={videoTimeMs}
-          textMode={gridTags}
-          frameRate={frameRate}
-          frameMode={frameMode && frameRate.isLoaded()}
-          hasVideo={!!videoMedia}
-          onSelect={selectCue}
-          onSelectRange={selectRange}
-          getAnchorId={() => anchorRef.current}
-          onActivate={(cue) => {
-            selectOnly(cue.id)
-            // base_grid.cpp 双击：audioBox->ScrollToActiveLine()（无条件，不受
-            // Audio/Auto/Scroll 开关限制）+ videoController->JumpToTime(dlg->Start)
-            // （START 帧语义）
-            setAudioScrollRequest((current) => ({ seq: current.seq + 1, mode: 'range' }))
-            seekVideoToLineStart(cue.startMs)
+        {agentOpen && (
+          <>
+            <div
+              className="agent-sash"
+              role="separator"
+              tabIndex={-1}
+              aria-orientation="vertical"
+              aria-label={tPlain('Agent sidebar resize sash')}
+              onPointerDown={(event) => {
+                if (event.button !== 0) return
+                agentSashDragRef.current = {
+                  startX: event.clientX,
+                  startWidth: agentWidth,
+                  current: agentWidth,
+                }
+                event.currentTarget.setPointerCapture(event.pointerId)
+              }}
+              onPointerMove={(event) => {
+                const drag = agentSashDragRef.current
+                if (!drag) return
+                const maxWidth = Math.max(320, Math.min(720, window.innerWidth - 480))
+                const width = Math.round(
+                  Math.max(
+                    320,
+                    Math.min(drag.startWidth - (event.clientX - drag.startX), maxWidth),
+                  ),
+                )
+                drag.current = width
+                setAgentWidth(width)
+              }}
+              onPointerUp={() => {
+                const drag = agentSashDragRef.current
+                if (!drag) return
+                agentSashDragRef.current = null
+                updateAgentUiState({ width: drag.current })
+              }}
+              onPointerCancel={() => {
+                agentSashDragRef.current = null
+              }}
+              onDoubleClick={() => {
+                setAgentWidth(420)
+                updateAgentUiState({ width: 420 })
+              }}
+            />
+            <div
+              className="agent-backdrop"
+              onClick={() => {
+                setAgentOpen(false)
+                updateAgentUiState({ open: false })
+              }}
+            />
+          </>
+        )}
+        <AgentSidebar
+          bridgeRef={agentBridgeRef}
+          open={agentOpen}
+          onClose={() => {
+            setAgentOpen(false)
+            updateAgentUiState({ open: false })
           }}
-          // alt+方向键仅移活动行：锚点行随活动行更新（OnActiveLineChanged → extendRow）
-          onSetActive={(id) => {
-            setActiveId(id)
-            anchorRef.current = id
-          }}
-          onCommand={executeCommand}
-          isCommandEnabled={isCommandEnabled}
-          scrollRestore={gridScrollRestore}
-          onScrollRowChange={setGridScrollRow}
         />
       </div>
       {logWindowOpen && <LogPanel onClose={() => setLogWindowOpen(false)} />}
@@ -4813,6 +5464,7 @@ export function App() {
           onClose={() => setDialog(null)}
           onRestoreDefaults={restoreFactoryScripts}
           onChanged={() => void reloadGlobalAutomationScripts()}
+          onOpenSubtitle={(entry) => void openVfsSubtitle(entry)}
         />
       )}
       {dialog === 'timing-postprocess' && core && (

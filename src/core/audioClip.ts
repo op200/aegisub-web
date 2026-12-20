@@ -4,7 +4,7 @@
  * （对应 SaveAudioClip 用 provider.GetChannels() 写 fmt/data）。
  */
 
-function encodeWav(channels: Float32Array[], sampleRate: number): Uint8Array {
+export function encodeWav(channels: Float32Array[], sampleRate: number): Uint8Array {
   const channelCount = Math.max(1, channels.length)
   const frames = channels[0]?.length ?? 0
   const dataSize = frames * channelCount * 2

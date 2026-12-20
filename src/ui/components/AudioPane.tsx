@@ -41,7 +41,13 @@ interface AudioPaneProps {
   isCommandChecked: (id: string) => boolean
   onSeek: (timeMs: number) => void
   onVideoSeek: (timeMs: number) => void
-  mediaAction: { sequence: number; type: string; startMs?: number; endMs?: number }
+  mediaAction: {
+    sequence: number
+    type: string
+    startMs?: number
+    endMs?: number
+    syncVideo?: boolean
+  }
   /** 双击网格行 / audio/go_to* 的 ScrollToActiveLine 请求（App nonce，Waveform 无条件滚动） */
   scrollToActiveLine: number
   /** 滚动目标：range=活动行范围，start/end=把起点/终点居中（audio_box.cpp ScrollMode） */
@@ -57,7 +63,23 @@ interface AudioPaneProps {
   onCommand: (id: string) => void
   /** 音量增益上报（源码唯一 audio player 同时供视频播放出声，视频侧共用同一增益） */
   onPlaybackGainChange: (gain: number) => void
+  /** 音频栏被隐藏时仍保留播放引擎（视频播放需继续通过共享音频播放器出声） */
+  hidden?: boolean
+  /** 音频后端可用性上报（WebCodecs / 原生 <audio> 均不可用时为 false，视频侧据此回退自带音轨） */
+  onBackendChange?: (available: boolean) => void
+  /** 一次性动作已消费（App 清空动作类型，避免 Fast Refresh 重挂载时重放） */
+  onActionConsumed?: (sequence: number) => void
 }
+
+/** 音频播放后端：探测中 / WebCodecs 解复用解码 / 原生 <audio> / 均不可用 */
+type AudioBackend = 'probing' | 'webcodecs' | 'native' | 'unavailable'
+
+/**
+ * Blink/WebKit 的原生 <audio> 管线可靠且 seek 即时，优先原生；
+ * Gecko 原生 MKV laced Opus 会断音，优先 WebCodecs（web-demuxer + AudioDecoder）。
+ * 两种路径互为回退：原生报错切到探测好的 WebCodecs，WebCodecs 不可用回退原生。
+ */
+const NATIVE_FIRST = typeof navigator !== 'undefined' && !/Firefox\//.test(navigator.userAgent)
 
 /** 音频工具栏中的开关型按钮 */
 const TOGGLES = new Set([
@@ -84,6 +106,8 @@ export function AudioPane(props: AudioPaneProps) {
     selectedCue,
     view,
     onViewChange,
+    onBackendChange,
+    onActionConsumed,
   } = props
   // 滑块初值来自 Options（audio_box.cpp 构造时 OPT_GET），拖动时防抖写回（OPT_SET）
   // 水平缩放滑条位置 = -zoom（audio_box.cpp: HorizontalZoom 初值 -OPT_GET(...)，
@@ -97,7 +121,7 @@ export function AudioPane(props: AudioPaneProps) {
   // 1.0 为不变量，>1 允许增益放大）
   const volumeGain = Math.pow(Math.max(1, Math.min(100, displayedVolume)) / 50, 3)
   const audioRef = useRef<HTMLAudioElement>(null)
-  // 当前接线的音频元素（<audio> 随 wcAudioMode 切换会被替换，替换时拆掉旧节点的增益路由）
+  // 当前接线的音频元素（后端切换/媒体更换会替换元素，替换时拆掉旧节点的增益路由）
   const gainElRef = useRef<HTMLMediaElement | null>(null)
   const playEndRef = useRef<number | null>(null)
   const syntheticContextRef = useRef<AudioContext | null>(null)
@@ -105,17 +129,36 @@ export function AudioPane(props: AudioPaneProps) {
   const syntheticGainRef = useRef<GainNode | null>(null)
   const syntheticGenerationRef = useRef(0)
   const handledAudioActionRef = useRef(0)
-  // <audio> 解码失败（mkv 等）→ WebCodecs 分段播放器回退
-  const [wcAudioMode, setWcAudioMode] = useState(false)
-  // 媒体更换时在渲染期复位回退模式（render-phase state adjustment）
-  const [wcAudioMedia, setWcAudioMedia] = useState(media)
-  if (wcAudioMedia !== media) {
-    setWcAudioMedia(media)
-    // 多轨选择：<audio> 无法切换轨道，必须走 WebCodecs 解复用播放选定音轨
-    setWcAudioMode(media?.audioStreamIndex !== undefined)
+  // 音频后端自动选择：Gecko 探测成功优先 WebCodecs（绕开原生 MKV laced Opus 断音）；
+  // 其它浏览器原生优先（seek 即时），原生失败切 WebCodecs；两者皆不可用为 unavailable
+  const initialBackend = (m: MediaSource | null): AudioBackend => {
+    if (m?.syntheticAudio) return 'native'
+    if (!m?.file) return m?.url ? 'native' : 'unavailable'
+    return NATIVE_FIRST && m.url ? 'native' : 'probing'
+  }
+  const [audioBackend, setAudioBackend] = useState<AudioBackend>(() => initialBackend(media))
+  // 媒体更换时在渲染期复位后端（render-phase state adjustment）
+  const [backendMedia, setBackendMedia] = useState(media)
+  if (backendMedia !== media) {
+    setBackendMedia(media)
+    setAudioBackend(initialBackend(media))
   }
   const wcPlayerRef = useRef<WebCodecsAudioPlayer | null>(null)
   const wcEpochRef = useRef(0)
+  const wcPendingRef = useRef<Promise<WebCodecsAudioPlayer | null> | null>(null)
+  const playRequestRef = useRef(0)
+  const audioElFailedRef = useRef(false)
+  const volumeGainRef = useRef(volumeGain)
+  // 视频播放驱动共享音频时的实时视频位置（WebCodecs 起播慢时用于追帧，避免音画错位）
+  const videoTimeRef = useRef(props.videoTimeMs)
+  // 原生 <audio> seek 耗时估计（秒）：视频驱动时按此提前量 seek，抵消 seek 期间视频前进
+  const nativeSeekLatencyRef = useRef(0.3)
+  // 原生起播 seek 中：暂停态位置同步 effect 不得把 seek 目标改回旧时间
+  const nativeStartingRef = useRef(false)
+  // 最近一次已按视频位置预定位的 videoTimeMs（避免播放结束/暂停时反复覆盖音频位置）
+  const preSeekedVideoRef = useRef<number | null>(null)
+  // 最近一次已按选中行预定位的 cue（避免播放结束时把音频拉回行首）
+  const preSeekedCueRef = useRef<SubtitleCue | null>(null)
   // 卡拉OK条（audio/karaoke toggle 显示；audio/commit 提交未提交修改）
   const karaokeRef = useRef<KaraokeBarHandle>(null)
   const [karaokePending, setKaraokePending] = useState(false)
@@ -178,33 +221,22 @@ export function AudioPane(props: AudioPaneProps) {
 
   useEffect(() => {
     stopSyntheticAudio()
-    // WebCodecs 播放器随媒体更换重建（epoch 失效异步回调；模式复位在渲染期完成）
+    // 播放器随媒体更换重建（epoch 失效异步回调；后端复位在渲染期完成）
     wcEpochRef.current += 1
+    const epoch = wcEpochRef.current
     wcPlayerRef.current?.destroy()
     wcPlayerRef.current = null
+    wcPendingRef.current = null
+    playRequestRef.current += 1
+    nativeStartingRef.current = false
+    preSeekedVideoRef.current = null
+    preSeekedCueRef.current = null
+    audioElFailedRef.current = false
     onPlayingChange(false)
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- media 仅为触发销毁重建播放器
-  }, [media, onPlayingChange, stopSyntheticAudio])
-
-  useEffect(
-    () => () => {
-      stopSyntheticAudio()
-      const context = syntheticContextRef.current
-      syntheticContextRef.current = null
-      syntheticGainRef.current = null
-      if (context) void context.close()
-      wcEpochRef.current += 1
-      wcPlayerRef.current?.destroy()
-      wcPlayerRef.current = null
-    },
-    [stopSyntheticAudio],
-  )
-
-  // WebCodecs 分段播放器创建（<audio> onError 后）
-  useEffect(() => {
-    if (!wcAudioMode || !media?.file || wcPlayerRef.current) return
-    const epoch = wcEpochRef.current
-    void WebCodecsAudioPlayer.create(
+    if (!media?.file || media.syntheticAudio) return
+    const preferNative = NATIVE_FIRST && !!media.url
+    // 载入时探测 WebCodecs 音频后端（Gecko 直接采用；其它浏览器作为原生失败时的回退）
+    const pending = WebCodecsAudioPlayer.create(
       media.file,
       {
         onTime: (timeMs) => {
@@ -218,18 +250,65 @@ export function AudioPane(props: AudioPaneProps) {
         },
       },
       media.audioStreamIndex,
-    ).then((player) => {
-      if (epoch !== wcEpochRef.current) {
-        player?.destroy()
-        return
-      }
-      if (player) wcPlayerRef.current = player
-    })
-  }, [wcAudioMode, media, onSeek, onPlayingChange])
+    )
+      .then((player) => {
+        if (epoch !== wcEpochRef.current) {
+          player?.destroy()
+          return null
+        }
+        if (player) {
+          wcPlayerRef.current = player
+          player.setVolume(volumeGainRef.current)
+          if (!preferNative || audioElFailedRef.current) setAudioBackend('webcodecs')
+        } else if (!preferNative) {
+          setAudioBackend(audioElFailedRef.current ? 'unavailable' : 'native')
+        } else if (audioElFailedRef.current) {
+          setAudioBackend('unavailable')
+        }
+        return player
+      })
+      .catch(() => {
+        if (epoch !== wcEpochRef.current) return null
+        if (!preferNative) setAudioBackend(audioElFailedRef.current ? 'unavailable' : 'native')
+        else if (audioElFailedRef.current) setAudioBackend('unavailable')
+        return null
+      })
+    wcPendingRef.current = pending
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- media 变化重建后端；回调为稳定 setter
+  }, [media, onPlayingChange, onSeek, stopSyntheticAudio])
+
+  useEffect(
+    () => () => {
+      stopSyntheticAudio()
+      const context = syntheticContextRef.current
+      syntheticContextRef.current = null
+      syntheticGainRef.current = null
+      if (context) void context.close()
+      wcEpochRef.current += 1
+      wcPlayerRef.current?.destroy()
+      wcPlayerRef.current = null
+      wcPendingRef.current = null
+      playRequestRef.current += 1
+      onPlayingChange(false)
+    },
+    [onPlayingChange, stopSyntheticAudio],
+  )
+
+  useEffect(() => {
+    volumeGainRef.current = volumeGain
+  }, [volumeGain])
+
+  useEffect(() => {
+    videoTimeRef.current = props.videoTimeMs
+  }, [props.videoTimeMs])
+
+  useEffect(() => {
+    onBackendChange?.(!!media && audioBackend !== 'unavailable')
+  }, [media, audioBackend, onBackendChange])
 
   useEffect(() => {
     const audio = audioRef.current
-    if (!audio || !playing || wcAudioMode) return
+    if (!audio || !playing || audioBackend === 'webcodecs') return
     let frame = 0
     const update = () => {
       const next = audio.currentTime * 1000
@@ -245,123 +324,230 @@ export function AudioPane(props: AudioPaneProps) {
     }
     frame = requestAnimationFrame(update)
     return () => cancelAnimationFrame(frame)
-  }, [onSeek, playing, wcAudioMode])
+  }, [audioBackend, onSeek, playing])
 
   useEffect(() => {
     const audio = audioRef.current
     if (
       audio &&
       !playing &&
-      !wcAudioMode &&
+      !nativeStartingRef.current &&
+      audioBackend !== 'webcodecs' &&
+      audioBackend !== 'unavailable' &&
       Math.abs(audio.currentTime * 1000 - currentTimeMs) > 40
     )
       audio.currentTime = currentTimeMs / 1000
-  }, [currentTimeMs, playing, wcAudioMode])
+  }, [audioBackend, currentTimeMs, playing])
+
+  // 视频暂停时预定位原生 <audio> 到视频当前位置：视频起播时无需现场 seek，
+  // 可直接与视频同时开始（消除 seek 耗时造成的起播静音与音画偏移）
+  useEffect(() => {
+    const audio = audioRef.current
+    if (!audio || audioBackend !== 'native' || playing || nativeStartingRef.current) return
+    if (!media?.url || props.videoTimeMs === null) return
+    if (preSeekedVideoRef.current === props.videoTimeMs) return
+    preSeekedVideoRef.current = props.videoTimeMs
+    const desired = props.videoTimeMs / 1000
+    if (!audio.seeking && Math.abs(audio.currentTime - desired) <= 0.05) return
+    audio.currentTime = desired
+  }, [audioBackend, media?.url, playing, props.videoTimeMs])
+
+  // 选中行变化时预定位原生 <audio> 到行首：S 回放可直接出声，无需现场 seek 等待
+  useEffect(() => {
+    if (!selectedCue || preSeekedCueRef.current === selectedCue) return
+    const audio = audioRef.current
+    if (!audio || audioBackend !== 'native' || !media?.url) return
+    preSeekedCueRef.current = selectedCue
+    if (playing || nativeStartingRef.current) return
+    const desired = selectedCue.startMs / 1000
+    if (!audio.seeking && Math.abs(audio.currentTime - desired) <= 0.02) return
+    audio.currentTime = desired
+  }, [audioBackend, media?.url, playing, selectedCue])
 
   useEffect(() => {
-    if (!mediaAction.sequence || handledAudioActionRef.current === mediaAction.sequence) return
+    if (
+      !mediaAction.sequence ||
+      !mediaAction.type ||
+      handledAudioActionRef.current === mediaAction.sequence
+    )
+      return
     handledAudioActionRef.current = mediaAction.sequence
-    const audio = audioRef.current
-    const wc = wcPlayerRef.current
-    const cue = selectedCue
-    const setWcVolume = () => {
-      wc?.setVolume(volumeGain)
-    }
+    onActionConsumed?.(mediaAction.sequence)
     const wcEndMs = (startMs: number, endMs: number | null) => {
       const target = endMs ?? (durationMs > startMs ? durationMs : startMs + 600000)
       return Math.max(startMs, Math.min(durationMs || target, target))
     }
-    const play = (startMs: number, endMs: number | null) => {
+    const stopPlayback = () => {
+      playRequestRef.current += 1
+      nativeStartingRef.current = false
+      wcPlayerRef.current?.stop()
+      const audio = audioRef.current
+      if (audio && !audio.paused) audio.pause()
+      stopSyntheticAudio()
+      playEndRef.current = null
+      onPlayingChange(false)
+    }
+    const startPlayback = (startMs: number, endMs: number | null) => {
       const clamped = Math.max(0, Math.min(durationMs || startMs, startMs))
-      playEndRef.current =
+      const targetEnd =
         endMs === null ? null : Math.max(clamped, Math.min(durationMs || endMs, endMs))
+      playEndRef.current = targetEnd
       onSeek(clamped)
-      if (wc) {
-        setWcVolume()
-        wc.play(clamped, wcEndMs(clamped, endMs))
-        onPlayingChange(true)
-      } else if (audio) {
-        audio.currentTime = clamped / 1000
-        void audio.play()
-      } else if (media?.syntheticAudio) {
-        void startSyntheticAudio(media.syntheticAudio.kind, volumeGain)
+      if (media?.syntheticAudio) {
+        void startSyntheticAudio(media.syntheticAudio.kind, volumeGainRef.current)
           .then((started) => {
             if (started) onPlayingChange(true)
           })
           .catch(() => onPlayingChange(false))
+        return
       }
+      const begin = (wc: WebCodecsAudioPlayer | null) => {
+        const audio = audioRef.current
+        const useNative = audioBackend === 'native' && !!audio && !audioElFailedRef.current
+        if (!useNative && wc) {
+          wc.setVolume(volumeGainRef.current)
+          const followClock = mediaAction.syncVideo ? () => videoTimeRef.current : undefined
+          wc.play(clamped, wcEndMs(clamped, targetEnd), followClock)
+          onPlayingChange(true)
+          return
+        }
+        if (useNative && audio) {
+          const request = ++playRequestRef.current
+          setElementGain(audio, volumeGainRef.current)
+          if (!audio.paused) audio.pause()
+          const sync = mediaAction.syncVideo ? () => (videoTimeRef.current ?? clamped) / 1000 : null
+          const waitSeeked = () =>
+            new Promise<boolean>((resolve) => {
+              const onSeeked = () => {
+                cleanup()
+                resolve(request === playRequestRef.current)
+              }
+              const timer = window.setTimeout(() => {
+                cleanup()
+                resolve(request === playRequestRef.current)
+              }, 5000)
+              const cleanup = () => {
+                window.clearTimeout(timer)
+                audio.removeEventListener('seeked', onSeeked)
+              }
+              audio.addEventListener('seeked', onSeeked)
+            })
+          const startNative = async () => {
+            nativeStartingRef.current = true
+            try {
+              if (request !== playRequestRef.current) return
+              if (audio.readyState < 1) {
+                await new Promise<void>((resolve) => {
+                  const onMeta = () => {
+                    audio.removeEventListener('loadedmetadata', onMeta)
+                    resolve()
+                  }
+                  audio.addEventListener('loadedmetadata', onMeta)
+                })
+                if (request !== playRequestRef.current) return
+              }
+              // Chrome 在 seek 未完成时立即 play 会从 seek 前的位置起播（音画/位置偏移），
+              // 必须等 seeked 后再 play；视频驱动时按上次 seek 耗时提前量定位，
+              // 抵消 seek 期间视频继续前进的时间，必要时再校正一两次
+              const seekTo = async (desired: number) => {
+                if (!audio.seeking && Math.abs(audio.currentTime - desired) <= 0.02) return 0
+                const startedAt = performance.now()
+                audio.currentTime = desired
+                if (audio.seeking) {
+                  const ok = await waitSeeked()
+                  if (!ok) return -1
+                }
+                const elapsed = (performance.now() - startedAt) / 1000
+                nativeSeekLatencyRef.current = Math.min(0.25, Math.max(0.18, elapsed))
+                return elapsed
+              }
+              if (sync) {
+                // 已预定位到视频位置：直接同时起播
+                if (audio.seeking || Math.abs(sync() - audio.currentTime) > 0.05) {
+                  if ((await seekTo(sync() + nativeSeekLatencyRef.current)) < 0) return
+                  if (Math.abs(sync() - audio.currentTime) > 0.07) {
+                    if ((await seekTo(sync() + nativeSeekLatencyRef.current)) < 0) return
+                  }
+                  if (Math.abs(sync() - audio.currentTime) > 0.07) {
+                    if ((await seekTo(sync() + nativeSeekLatencyRef.current)) < 0) return
+                  }
+                }
+              } else if ((await seekTo(clamped / 1000)) < 0) {
+                return
+              }
+              if (request !== playRequestRef.current) return
+              if (audio.seeking && !(await waitSeeked())) return
+              void audio.play().catch(() => {})
+            } finally {
+              if (request === playRequestRef.current) nativeStartingRef.current = false
+            }
+          }
+          void startNative()
+        }
+      }
+      const pending = wcPendingRef.current
+      if (
+        (audioBackend === 'probing' || audioElFailedRef.current) &&
+        pending &&
+        !wcPlayerRef.current
+      ) {
+        // 探测未完成：等 WebCodecs 结果再启动，避免探测成功却先走原生 <audio>（Firefox MKV 断音）
+        const request = ++playRequestRef.current
+        void pending.then((player) => {
+          if (request === playRequestRef.current) begin(player)
+        })
+        return
+      }
+      begin(wcPlayerRef.current)
     }
     switch (mediaAction.type) {
       case 'toggle':
-        if (wc) {
-          if (playing) {
-            wc.stop()
-            onPlayingChange(false)
-          } else {
-            setWcVolume()
-            wc.play(currentTimeMs, wcEndMs(currentTimeMs, null))
-            onPlayingChange(true)
-          }
-        } else if (audio) {
-          if (audio.paused) void audio.play()
-          else audio.pause()
-        } else if (media?.syntheticAudio) {
-          if (playing) {
-            stopSyntheticAudio()
-            onPlayingChange(false)
-          } else {
-            void startSyntheticAudio(media.syntheticAudio.kind, volumeGain)
-              .then((started) => {
-                if (started) onPlayingChange(true)
-              })
-              .catch(() => onPlayingChange(false))
-          }
-        }
+        if (playing) stopPlayback()
+        else startPlayback(currentTimeMs, null)
         break
       case 'play-selection':
       case 'play-line':
-        if (cue) play(cue.startMs, cue.endMs)
+        if (selectedCue) startPlayback(selectedCue.startMs, selectedCue.endMs)
         break
       case 'play-before':
-        if (cue) play(Math.max(0, cue.startMs - 500), cue.startMs)
+        if (selectedCue) startPlayback(Math.max(0, selectedCue.startMs - 500), selectedCue.startMs)
         break
       case 'play-after':
-        if (cue) play(cue.endMs, cue.endMs + 500)
+        if (selectedCue) startPlayback(selectedCue.endMs, selectedCue.endMs + 500)
         break
       case 'play-begin':
-        if (cue) play(cue.startMs, Math.min(cue.endMs, cue.startMs + 500))
+        if (selectedCue)
+          startPlayback(selectedCue.startMs, Math.min(selectedCue.endMs, selectedCue.startMs + 500))
         break
       case 'play-end':
-        if (cue) play(Math.max(cue.startMs, cue.endMs - 500), cue.endMs)
+        if (selectedCue)
+          startPlayback(Math.max(selectedCue.startMs, selectedCue.endMs - 500), selectedCue.endMs)
         break
       case 'play-to-end':
-        play(currentTimeMs, durationMs)
+        startPlayback(mediaAction.startMs ?? currentTimeMs, mediaAction.endMs ?? null)
         break
-      // Audio/Plays When Stepping Video：逐帧步进时播放该帧音频范围
+      // Audio/Plays When Stepping Video：逐帧步进时播放该帧音频范围；视频播放也复用此动作（endMs 缺省=播到末尾）
       case 'play-range':
-        if (mediaAction.startMs !== undefined && mediaAction.endMs !== undefined)
-          play(mediaAction.startMs, mediaAction.endMs)
+        if (mediaAction.startMs !== undefined)
+          startPlayback(mediaAction.startMs, mediaAction.endMs ?? null)
         break
       case 'stop':
-        wc?.stop()
-        audio?.pause()
-        stopSyntheticAudio()
-        playEndRef.current = null
-        onPlayingChange(false)
+        stopPlayback()
         break
     }
   }, [
+    audioBackend,
     currentTimeMs,
     durationMs,
     media,
     mediaAction,
+    onActionConsumed,
     onPlayingChange,
     onSeek,
     playing,
     selectedCue,
     startSyntheticAudio,
     stopSyntheticAudio,
-    volumeGain,
   ])
 
   useEffect(() => {
@@ -433,8 +619,8 @@ export function AudioPane(props: AudioPaneProps) {
   // <audio> 的音量走 WebAudio 增益（element.volume 上限 1.0，三次方曲线 50 以上
   // 全是 >1 的增益区，直接赋值会整段死区——表现为"音量滑条无法控制音量"）
   useEffect(() => {
-    // media?.url 变化意味着 <audio> 重新挂载（OnAudioOpen 语义），需重新接线增益
-    const el = media?.url ? audioRef.current : null
+    // 仅原生 <audio> 后端需要接线 WebAudio 增益；WebCodecs 后端通过 player.setVolume 控制
+    const el = media?.url && audioBackend === 'native' ? audioRef.current : null
     if (el !== gainElRef.current) {
       if (gainElRef.current) detachElementGain(gainElRef.current)
       gainElRef.current = el
@@ -442,13 +628,12 @@ export function AudioPane(props: AudioPaneProps) {
     if (el) setElementGain(el, volumeGain)
     if (syntheticGainRef.current) syntheticGainRef.current.gain.value = volumeGain
     onPlaybackGainChange(volumeGain)
-  }, [media?.url, volumeGain, onPlaybackGainChange])
+  }, [audioBackend, media?.url, volumeGain, onPlaybackGainChange])
 
-  // WebCodecs 播放器随 wcAudioMode 重建，切换后需重新套用音量
+  // WebCodecs 播放器音量同步
   useEffect(() => {
-    if (!wcAudioMode) return
-    wcPlayerRef.current?.setVolume(volumeGain)
-  }, [wcAudioMode, volumeGain])
+    if (audioBackend === 'webcodecs') wcPlayerRef.current?.setVolume(volumeGain)
+  }, [audioBackend, volumeGain])
 
   // 滑块值写回 Options（audio_box.cpp OnXXXScroll 的 OPT_SET；防抖避免拖动期高频持久化）
   // 水平缩放写回的是 zoom_level（= -滑条位置），与源码 SetHorizontalZoom 一致
@@ -461,6 +646,39 @@ export function AudioPane(props: AudioPaneProps) {
     return () => window.clearTimeout(timer)
   }, [hZoom, vZoom, displayedVolume])
 
+  const audioElement = props.media?.url ? (
+    <audio
+      ref={audioRef}
+      src={props.media.url}
+      preload="metadata"
+      onError={() => {
+        audioElFailedRef.current = true
+        // 原生失败：已有 WebCodecs 播放器则立即切换；探测中等待结果；webcodecs 激活后忽略容器错误
+        if (wcPlayerRef.current) setAudioBackend('webcodecs')
+        else if (!wcPendingRef.current) {
+          setAudioBackend((current) => (current === 'native' ? 'unavailable' : current))
+        }
+      }}
+      onLoadedMetadata={(event) =>
+        props.onDurationChange(
+          Number.isFinite(event.currentTarget.duration) ? event.currentTarget.duration * 1000 : 0,
+        )
+      }
+      onPlay={() => props.onPlayingChange(true)}
+      onPause={() => props.onPlayingChange(false)}
+      onEnded={() => props.onPlayingChange(false)}
+    />
+  ) : null
+
+  if (props.hidden) {
+    // 音频栏隐藏时保留播放引擎（视频播放通过共享音频播放器出声）
+    return (
+      <section className="audio-panel" hidden aria-hidden="true" style={{ display: 'none' }}>
+        {audioElement}
+      </section>
+    )
+  }
+
   return (
     <section
       className="audio-panel"
@@ -469,24 +687,7 @@ export function AudioPane(props: AudioPaneProps) {
       data-shortcut-context="Audio"
       onPointerDown={(event) => event.currentTarget.focus()}
     >
-      {props.media?.url && (
-        <audio
-          ref={audioRef}
-          src={props.media.url}
-          preload="metadata"
-          onError={() => setWcAudioMode(true)}
-          onLoadedMetadata={(event) =>
-            props.onDurationChange(
-              Number.isFinite(event.currentTarget.duration)
-                ? event.currentTarget.duration * 1000
-                : 0,
-            )
-          }
-          onPlay={() => props.onPlayingChange(true)}
-          onPause={() => props.onPlayingChange(false)}
-          onEnded={() => props.onPlayingChange(false)}
-        />
-      )}
+      {audioElement}
       <div className="audio-main">
         <Waveform
           media={props.media}

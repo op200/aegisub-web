@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  availableLocales,
   detectDefaultLocale,
+  languageSearchFields,
   loadLocale,
+  localeLabel,
+  matchesLanguageQuery,
   parsePo,
   setLocale,
   t,
@@ -195,5 +199,83 @@ describe('web 补充词典（i18nSupplement，仅 po 未命中时兜底）', () 
     expect(tPlain('Ready')).toBe('就绪')
     expect(tPlain('PlayResX')).toBe('PlayResX')
     expect(tPlain('Not In Supplement')).toBe('Not In Supplement')
+  })
+})
+
+describe('语言搜索', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response('msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n', {
+            status: 200,
+          }),
+        ),
+      ),
+    )
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('搜索字段包含语言标签、当前语言名、原始名与英文名', async () => {
+    await setLocale('zh_CN')
+    const fields = languageSearchFields('ja')
+    expect(fields).toContain('ja')
+    expect(fields).toContain('日语')
+    expect(fields).toContain('日本語')
+    expect(fields).toContain('Japanese')
+  })
+
+  it('模糊匹配子序列并忽略大小写与分隔符', async () => {
+    await setLocale('zh_CN')
+    const ja = languageSearchFields('ja')
+    expect(matchesLanguageQuery(ja, '')).toBe(true)
+    expect(matchesLanguageQuery(ja, 'JA')).toBe(true)
+    expect(matchesLanguageQuery(ja, '日语')).toBe(true)
+    expect(matchesLanguageQuery(ja, '日本語')).toBe(true)
+    expect(matchesLanguageQuery(ja, 'jpn')).toBe(true)
+    expect(matchesLanguageQuery(ja, 'xjp')).toBe(false)
+
+    const zh = languageSearchFields('zh_CN')
+    expect(matchesLanguageQuery(zh, 'zh-cn')).toBe(true)
+    expect(matchesLanguageQuery(zh, 'zhcn')).toBe(true)
+    expect(matchesLanguageQuery(zh, 'zh tw')).toBe(false)
+  })
+})
+
+describe('内置英文与 @script 语言码', () => {
+  beforeEach(() => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() =>
+        Promise.resolve(
+          new Response('msgid ""\nmsgstr ""\n"Content-Type: text/plain; charset=UTF-8\\n"\n', {
+            status: 200,
+          }),
+        ),
+      ),
+    )
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('en_US 固定在列表首位，无需 po 文件即可切换为英文源串', async () => {
+    expect(availableLocales[0]).toBe('en_US')
+    await setLocale('en_US')
+    expect(t('New Subtitles')).toBe('New Subtitles')
+    expect(localeLabel('ja')).toBe('Japanese')
+  })
+
+  it('sr_RS@latin 转为 sr-Latn-RS 并显示本地化名称', async () => {
+    await setLocale('zh_CN')
+    const label = localeLabel('sr_RS@latin')
+    expect(label).not.toBe('sr_RS@latin')
+    expect(label).toContain('塞尔维亚')
+    expect(languageSearchFields('sr_RS@latin')).toContain('Serbian (Latin, Serbia)')
   })
 })

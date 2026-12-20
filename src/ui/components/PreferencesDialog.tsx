@@ -129,6 +129,7 @@ const PAGES: Page[] = [
             opt: 'App/Save Charset',
             options: CHARSET_CHOICES.map((choice) => ({ value: choice.label, label: choice.name })),
           },
+          { kind: 'string', label: 'Default subtitle save directory', opt: 'Path/Subtitles Save' },
           { kind: 'skip' },
           { kind: 'int', label: 'Toolbar Icon Size', opt: 'App/Toolbar Icon Size' },
           {

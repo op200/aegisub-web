@@ -1,6 +1,6 @@
 {
   "name": "aegisub-web",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -12,10 +12,10 @@
     "test:e2e": "pnpm build && playwright test --project=chromium --project=mobile-chromium",
     "test:e2e:firefox": "pnpm build && playwright test --project=firefox",
     "typecheck": "tsc -b",
-    "lint": "oxlint .",
-    "lint:fix": "oxlint --fix .",
-    "fmt": "oxfmt --write src tests",
-    "fmt:check": "oxfmt --check src tests",
+    "lint": "oxlint",
+    "lint:fix": "oxlint --fix",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check",
     "check": "pnpm fmt:check && pnpm lint && pnpm typecheck && pnpm test"
   },
   "dependencies": {

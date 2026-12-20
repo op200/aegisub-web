@@ -40,6 +40,10 @@ export interface AssRenderer {
    * dummy = dummy 宽高），同时把 canvas 对齐到宿主内媒体元素的位置与尺寸。
    */
   render(timeMs: number, storageWidth: number, storageHeight: number): void
+  /** 渲染某一时刻并等待渲染完成（后台无感截图用） */
+  renderAsync(timeMs: number, storageWidth: number, storageHeight: number): Promise<void>
+  /** 立即应用 track（不防抖/不合流），完成后返回（headless 截图用） */
+  applyTrackNow(content: string): Promise<void>
   /** 把当前 libass canvas 合成到目标上下文（截图用：字幕层为透明底） */
   drawInto(context: CanvasRenderingContext2D, dx: number, dy: number, dw: number, dh: number): void
   destroy(): void
@@ -235,14 +239,16 @@ function createSystemFontLoader(): (names: string[]) => Promise<Uint8Array[]> {
 }
 
 export async function createAssRenderer(
-  host: HTMLElement,
+  host: HTMLElement | null,
   subContent: string,
+  options: { headless?: boolean } = {},
 ): Promise<AssRenderer> {
+  const headless = options.headless === true || host === null
   const canvas = document.createElement('canvas')
   canvas.className = 'jassub-canvas'
   canvas.style.position = 'absolute'
   canvas.style.pointerEvents = 'none'
-  host.appendChild(canvas)
+  if (host) host.appendChild(canvas)
 
   let instance: JASSUB | null = null
   /** 字体供给器（会话内增量注册；Local Font Access + IndexedDB 缓存双源） */
@@ -376,6 +382,7 @@ export async function createAssRenderer(
 
   /** canvas 对齐宿主内的媒体元素（video / WebCodecs 包裹层 / dummy 框），未打开媒体时隐藏 */
   const syncCanvasBox = () => {
+    if (!host || headless) return
     const media = host.querySelector<HTMLVideoElement | HTMLElement>(
       'video, .dummy-video-stage, .webcodecs-video-wrap',
     )
@@ -388,6 +395,26 @@ export async function createAssRenderer(
     canvas.style.top = `${media.offsetTop}px`
     canvas.style.width = `${media.offsetWidth}px`
     canvas.style.height = `${media.offsetHeight}px`
+  }
+
+  const renderAsync = async (
+    timeMs: number,
+    storageWidth: number,
+    storageHeight: number,
+  ): Promise<void> => {
+    if (!instance || !storageWidth || !storageHeight) return
+    syncCanvasBox()
+    lastRender = { timeMs, storageWidth, storageHeight }
+    if (!startedAt) {
+      startedAt = performance.now()
+      scheduleRedraws()
+    }
+    await instance.manualRender({
+      expectedDisplayTime: performance.now(),
+      width: storageWidth,
+      height: storageHeight,
+      mediaTime: timeMs / 1000,
+    })
   }
 
   return {
@@ -406,22 +433,21 @@ export async function createAssRenderer(
       pendingFlush = content
       scheduleFlush()
     },
-    render(timeMs, storageWidth, storageHeight) {
-      if (!instance) return
-      syncCanvasBox()
-      if (!storageWidth || !storageHeight) return
-      lastRender = { timeMs, storageWidth, storageHeight }
-      if (!startedAt) {
-        startedAt = performance.now()
-        scheduleRedraws()
+    async applyTrackNow(content) {
+      if (trackTimer) {
+        clearTimeout(trackTimer)
+        trackTimer = null
       }
-      void instance.manualRender({
-        expectedDisplayTime: performance.now(),
-        width: storageWidth,
-        height: storageHeight,
-        mediaTime: timeMs / 1000,
-      })
+      if (flushRaf) cancelAnimationFrame(flushRaf)
+      flushRaf = 0
+      pendingFlush = null
+      pendingTrack = null
+      await applyTrack(stripBom(content))
     },
+    render(timeMs, storageWidth, storageHeight) {
+      void renderAsync(timeMs, storageWidth, storageHeight)
+    },
+    renderAsync,
     drawInto(context, dx, dy, dw, dh) {
       context.drawImage(canvas, dx, dy, dw, dh)
     },

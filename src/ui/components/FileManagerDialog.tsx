@@ -35,6 +35,8 @@ interface FileManagerDialogProps {
   onRestoreDefaults: () => Promise<void>
   /** VFS 内容变化后回调（App 重新加载自动化脚本等） */
   onChanged: () => void
+  /** 双击 .ass/.ssa 文件载入字幕编辑器（未保存检查由 App 处理） */
+  onOpenSubtitle: (entry: VfsDirEntry) => void
 }
 
 type PromptState =
@@ -57,10 +59,15 @@ function formatTime(mtime: number): string {
   return new Date(mtime).toLocaleString()
 }
 
+function isAssFile(name: string): boolean {
+  return /\.(ass|ssa)$/i.test(name)
+}
+
 export function FileManagerDialog({
   onClose,
   onRestoreDefaults,
   onChanged,
+  onOpenSubtitle,
 }: FileManagerDialogProps) {
   const [cwd, setCwd] = useState('/')
   const [entries, setEntries] = useState<VfsDirEntry[]>([])
@@ -115,6 +122,7 @@ export function FileManagerDialog({
 
   const openEntry = (entry: VfsDirEntry) => {
     if (entry.directory) navigate(entry.path)
+    else if (isAssFile(entry.name)) onOpenSubtitle(entry)
     else setSelected(entry.path)
   }
 

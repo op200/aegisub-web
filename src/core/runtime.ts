@@ -4,6 +4,8 @@ import { createCue, createDefaultStyle, makeId } from './defaults'
 import { exportSubtitle, parseSubtitle, type ExportOptions, type ParseOptions } from './formats'
 import type {
   CoreCommand,
+  CoreHistoryEntry,
+  CoreHistorySnapshot,
   CoreState,
   SortColumn,
   SubtitleCue,
@@ -62,6 +64,83 @@ export class TypeScriptCoreRuntime {
   restore(document: SubtitleDocument): CoreState {
     this.document = structuredClone(document)
     this.resetHistory()
+    return this.getState()
+  }
+
+  exportHistory(limit: number): CoreHistorySnapshot {
+    const convert = (entry: HistoryEntry): CoreHistoryEntry => ({
+      label: entry.label,
+      document: structuredClone(entry.document),
+      cueIds: entry.document.cues.map((cue) => cue.id),
+      selected: [...entry.selected],
+      activeId: entry.activeId,
+      textSelection: { ...entry.textSelection },
+    })
+    const take = (stack: HistoryEntry[]): CoreHistoryEntry[] => {
+      const start = limit > 0 ? Math.max(0, stack.length - limit) : 0
+      return stack.slice(start).map(convert)
+    }
+    return { undo: take(this.undoStack), redo: take(this.redoStack) }
+  }
+
+  importHistory(
+    snapshot: CoreHistorySnapshot,
+    meta?: { format: SubtitleFormat; sourceName: string; revision: number },
+  ): CoreState | null {
+    const styleIds = new Map<string, string>()
+    const convert = (entry: CoreHistoryEntry): HistoryEntry | null => {
+      let document: SubtitleDocument
+      if (entry.document) {
+        document = structuredClone(entry.document)
+      } else if (entry.ass !== undefined) {
+        const parsed = parseSubtitle(entry.ass, meta?.sourceName ?? 'untitled.ass', {
+          format: 'ass',
+        })
+        for (const [index, cue] of parsed.cues.entries()) {
+          const id = entry.cueIds?.[index]
+          if (id) cue.id = id
+        }
+        for (const style of parsed.styles) {
+          const existing = styleIds.get(style.name)
+          if (existing) style.id = existing
+          else styleIds.set(style.name, style.id)
+        }
+        document = parsed
+      } else {
+        return null
+      }
+      if (meta) {
+        document.format = meta.format
+        document.sourceName = meta.sourceName
+        document.revision = meta.revision
+      }
+      return {
+        label: entry.label ?? '',
+        document,
+        selected: [...(entry.selected ?? [])],
+        activeId: entry.activeId ?? null,
+        textSelection: entry.textSelection
+          ? { ...entry.textSelection }
+          : { pos: 0, start: 0, end: 0 },
+      }
+    }
+    const undo: HistoryEntry[] = []
+    for (const entry of snapshot.undo) {
+      const converted = convert(entry)
+      if (converted) undo.push(converted)
+    }
+    if (!undo.length) return null
+    const redo: HistoryEntry[] = []
+    for (const entry of snapshot.redo) {
+      const converted = convert(entry)
+      if (converted) redo.push(converted)
+    }
+    this.undoStack = undo
+    this.redoStack = redo
+    const depth = Math.max(this.maxUndoLevels, 2)
+    if (this.undoStack.length > depth) this.undoStack.splice(0, this.undoStack.length - depth)
+    this.document = structuredClone(this.undoStack.at(-1)!.document)
+    this.coalescable = false
     return this.getState()
   }
 

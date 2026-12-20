@@ -1,3 +1,5 @@
+import { Sparkles } from 'lucide-react'
+
 import { MAIN_TOOLBAR } from '../aegisubToolbar'
 import { commandTooltip } from '../commands'
 import { tPlain } from '../i18n'
@@ -6,9 +8,18 @@ interface ToolbarProps {
   onCommand: (id: string) => void
   isCommandEnabled: (id: string) => boolean
   isCommandChecked: (id: string) => boolean
+  /** AI Agent 侧栏开关（web 专属，不写入 default_toolbar.json / COMMAND_REGISTRY） */
+  agentOpen?: boolean
+  onToggleAgent?: () => void
 }
 
-export function Toolbar({ onCommand, isCommandEnabled, isCommandChecked }: ToolbarProps) {
+export function Toolbar({
+  onCommand,
+  isCommandEnabled,
+  isCommandChecked,
+  agentOpen = false,
+  onToggleAgent,
+}: ToolbarProps) {
   return (
     <nav className="toolbar" aria-label={tPlain('Main toolbar')}>
       {MAIN_TOOLBAR.map((group, groupIndex) => (
@@ -34,6 +45,20 @@ export function Toolbar({ onCommand, isCommandEnabled, isCommandChecked }: Toolb
           ))}
         </div>
       ))}
+      {onToggleAgent && (
+        <div className="toolbar-cluster toolbar-agent-cluster">
+          <button
+            className={`tool-button agent-toggle${agentOpen ? ' pressed' : ''}`}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onToggleAgent}
+            aria-pressed={agentOpen}
+            title={tPlain('AI Agent')}
+            aria-label={tPlain('AI Agent')}
+          >
+            <Sparkles size={16} />
+          </button>
+        </div>
+      )}
     </nav>
   )
 }

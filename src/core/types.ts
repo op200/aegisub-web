@@ -169,6 +169,27 @@ export interface CoreState {
   runtime: 'typescript' | 'wasm'
 }
 
+/** 跨会话持久化的单个撤销/重做快照（TS 运行时导出 document，WASM 运行时导出 ass 文本） */
+export interface CoreHistoryEntry {
+  label: string
+  document?: SubtitleDocument
+  ass?: string
+  cueIds: string[]
+  selected: string[]
+  activeId: string | null
+  textSelection: { pos: number; start: number; end: number }
+}
+
+export interface CoreHistorySnapshot {
+  undo: CoreHistoryEntry[]
+  redo: CoreHistoryEntry[]
+}
+
+export interface CoreSessionExport {
+  state: CoreState
+  history: CoreHistorySnapshot
+}
+
 export interface StoredProject {
   version: 1
   updatedAt: number

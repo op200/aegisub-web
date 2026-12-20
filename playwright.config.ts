@@ -6,6 +6,8 @@ export default defineConfig({
   use: {
     baseURL: 'http://127.0.0.1:4173',
     trace: 'retain-on-failure',
+    // 禁用 Service Worker：否则 Firefox 下页面请求会经 SW 发出，page.route 无法拦截
+    serviceWorkers: 'block',
   },
   webServer: {
     command: 'pnpm preview --host 127.0.0.1 --port 4173',

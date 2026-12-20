@@ -12,7 +12,14 @@ import {
   type ParseOptions,
 } from '../core/formats'
 import { TypeScriptCoreRuntime } from '../core/runtime'
-import type { CoreCommand, CoreState, SubtitleDocument, SubtitleFormat } from '../core/types'
+import type {
+  CoreCommand,
+  CoreHistoryEntry,
+  CoreHistorySnapshot,
+  CoreState,
+  SubtitleDocument,
+  SubtitleFormat,
+} from '../core/types'
 import type {
   CoreRequest,
   CoreResponse,
@@ -62,6 +69,8 @@ interface AegisubCoreModule {
     selStart: number,
     selEnd: number,
   ): number
+  _aegisub_document_history_json?(document: number, limit: number): number
+  _aegisub_document_import_history_json?(document: number, historyJson: number): number
   _aegisub_core_free(memory: number): void
   _aegisub_core_last_error(): number
   _malloc(size: number): number
@@ -86,6 +95,20 @@ interface CoreRuntime {
   markSaved?(): void
   notifySelection?(ids: string[], activeId: string | null): void
   notifyTextSelection?(pos: number, selStart: number, selEnd: number): void
+  exportHistory?(limit: number): CoreHistorySnapshot
+  importHistory?(
+    snapshot: CoreHistorySnapshot,
+    meta?: { format: SubtitleFormat; sourceName: string; revision: number },
+  ): CoreState | null
+}
+
+interface WasmHistoryEntry {
+  label: string
+  ass: string
+  cueIds: string[]
+  selected: string[]
+  activeId: string | null
+  textSelection: { pos: number; start: number; end: number }
 }
 
 /** 通过 C ABI 调用 WASM 里的 Aegisub 文档核心 */
@@ -238,6 +261,68 @@ class WasmCoreRuntime implements CoreRuntime {
     this.module._aegisub_document_notify_text_selection(this.document, pos, selStart, selEnd)
   }
 
+  // 导出当前文档与最近 limit 条撤销/重做快照（WASM ABI v8；旧产物无此符号时返回空历史）
+  exportHistory(limit: number): CoreHistorySnapshot {
+    const fn = this.module._aegisub_document_history_json
+    if (!fn) return { undo: [], redo: [] }
+    const ptr = fn(this.document, limit)
+    if (!ptr) throw new Error(this.error)
+    const json = this.module.UTF8ToString(ptr)
+    this.module._aegisub_core_free(ptr)
+    return JSON.parse(json) as CoreHistorySnapshot
+  }
+
+  // 从会话快照恢复文档与撤销/重做栈（WASM ABI v8；旧产物无此符号时由调用方回退 restore）
+  importHistory(
+    snapshot: CoreHistorySnapshot,
+    meta?: { format: SubtitleFormat; sourceName: string; revision: number },
+  ): CoreState | null {
+    const fn = this.module._aegisub_document_import_history_json
+    if (!fn) return null
+    const convert = (entry: CoreHistoryEntry): WasmHistoryEntry | null => {
+      let ass = entry.ass
+      let cueIds = entry.cueIds ?? []
+      if (ass === undefined && entry.document) {
+        const output = exportSubtitle(entry.document, 'ass')
+        ass = typeof output === 'string' ? output : new TextDecoder().decode(output)
+        if (!cueIds.length) cueIds = entry.document.cues.map((cue) => cue.id)
+      }
+      if (ass === undefined) return null
+      return {
+        label: entry.label ?? '',
+        ass,
+        cueIds,
+        selected: entry.selected ?? [],
+        activeId: entry.activeId ?? null,
+        textSelection: entry.textSelection ?? { pos: 0, start: 0, end: 0 },
+      }
+    }
+    const undo: WasmHistoryEntry[] = []
+    for (const entry of snapshot.undo) {
+      const converted = convert(entry)
+      if (converted) undo.push(converted)
+    }
+    if (!undo.length) return null
+    const redo: WasmHistoryEntry[] = []
+    for (const entry of snapshot.redo) {
+      const converted = convert(entry)
+      if (converted) redo.push(converted)
+    }
+    const payload = {
+      format: meta?.format ?? 'ass',
+      sourceName: meta?.sourceName ?? 'untitled.ass',
+      revision: meta?.revision ?? 0,
+      undo,
+      redo,
+    }
+    const m = this.module
+    const ptr = m.allocateUTF8(JSON.stringify(payload))
+    const result = fn(this.document, ptr)
+    m._free(ptr)
+    if (result !== 0) throw new Error(this.error)
+    return this.state()
+  }
+
   close(): void {
     this.module._aegisub_document_destroy(this.document)
   }
@@ -297,12 +382,17 @@ async function getActiveRuntime(): Promise<CoreRuntime> {
  * 补丁值即结果值；目标 id 不存在时两侧同样是无操作。
  */
 function textOnlyDelta(commands: CoreCommand[], state: CoreState): CoreTextDelta | null {
+  const cueById = new Map(state.document.cues.map((cue) => [cue.id, cue]))
   const changes: { id: string; text: string }[] = []
   for (const command of commands) {
     if (command.type !== 'updateCue') return null
-    const patch = command.patch as Record<string, unknown>
+    const patch = command.patch as Record<string, unknown> | undefined
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return null
     const keys = Object.keys(patch)
     if (keys.length !== 1 || keys[0] !== 'text' || typeof patch.text !== 'string') return null
+    // 只有核心实际应用成功时才返回增量，避免核心未修改时 UI 假成功
+    const cue = cueById.get(command.id)
+    if (!cue || cue.text !== patch.text) return null
     changes.push({ id: command.id, text: patch.text })
   }
   if (!changes.length) return null
@@ -324,6 +414,35 @@ function normalizeDocument(document: SubtitleDocument): SubtitleDocument {
     extradata: document.extradata ?? [],
     properties: { ...createProjectProperties(), ...(document.properties ?? {}) },
   }
+}
+
+function prepareSessionHistory(
+  request: Extract<CoreRequest, { method: 'importSession' }>,
+): CoreHistorySnapshot {
+  const normalizeEntry = (entry: CoreHistoryEntry): CoreHistoryEntry => ({
+    ...entry,
+    selected: [...(entry.selected ?? [])],
+    activeId: entry.activeId ?? null,
+    textSelection: entry.textSelection ? { ...entry.textSelection } : { pos: 0, start: 0, end: 0 },
+  })
+  const undo = request.history.undo.map(normalizeEntry)
+  const redo = request.history.redo.map(normalizeEntry)
+  if (undo.length) {
+    const top = undo[undo.length - 1]
+    top.selected = [...request.selected]
+    top.activeId = request.activeId
+    top.textSelection = { ...request.textSelection }
+  } else {
+    undo.push({
+      label: '',
+      document: request.document,
+      cueIds: request.document.cues.map((cue) => cue.id),
+      selected: [...request.selected],
+      activeId: request.activeId,
+      textSelection: { ...request.textSelection },
+    })
+  }
+  return { undo, redo }
 }
 
 function openDocument(
@@ -435,6 +554,23 @@ self.onmessage = (event: MessageEvent<CoreRequest>) => {
         case 'redo':
           response.result = active.redo()
           break
+        case 'exportSession': {
+          const state = active.getState()
+          const history = active.exportHistory?.(request.limit) ?? { undo: [], redo: [] }
+          response.result = { state, history }
+          break
+        }
+        case 'importSession': {
+          const history = prepareSessionHistory(request)
+          const meta = {
+            format: request.document.format,
+            sourceName: request.document.sourceName,
+            revision: request.document.revision,
+          }
+          const imported = active.importHistory?.(history, meta) ?? null
+          response.result = imported ?? active.restore(normalizeDocument(request.document))
+          break
+        }
         case 'export':
           response.result = exportDocument(
             active,

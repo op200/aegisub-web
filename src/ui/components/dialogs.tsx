@@ -80,7 +80,9 @@ import {
   availableLocales,
   detectDefaultLocale,
   getLocale,
+  languageSearchFields,
   localeLabel,
+  matchesLanguageQuery,
   setLocale,
   storeLanguage,
   t,
@@ -2846,6 +2848,10 @@ export function ChoicePromptDialog({
       onClose={() => onResolve(null)}
       footer={
         <>
+          <button onClick={confirm}>{tPlain('OK')}</button>
+          {choices.length > 0 && (
+            <button onClick={() => onResolve(null)}>{tPlain('Cancel')}</button>
+          )}
           {onHelp && (
             <button
               onClick={() => {
@@ -2856,10 +2862,6 @@ export function ChoicePromptDialog({
               {tPlain('&Help')}
             </button>
           )}
-          {choices.length > 0 && (
-            <button onClick={() => onResolve(null)}>{tPlain('Cancel')}</button>
-          )}
-          <button onClick={confirm}>{tPlain('OK')}</button>
         </>
       }
     >
@@ -4181,6 +4183,20 @@ function currentLocaleCode(): string {
 
 export function LanguageDialog({ onClose }: { onClose: () => void }) {
   const [selected, setSelected] = useState<string>(currentLocaleCode)
+  const [query, setQuery] = useState('')
+  const searchRef = useRef<HTMLInputElement>(null)
+  // Dialog 在 layout effect 中 showModal()，此处在打开后把焦点移到搜索框，便于直接键入搜索
+  useEffect(() => {
+    searchRef.current?.focus()
+  }, [])
+  const entries = useMemo(
+    () => availableLocales.map((code) => ({ code, fields: languageSearchFields(code) })),
+    [],
+  )
+  const filtered = useMemo(
+    () => entries.filter((entry) => matchesLanguageQuery(entry.fields, query)),
+    [entries, query],
+  )
   return (
     <Dialog
       title={tPlain('Language')}
@@ -4204,23 +4220,33 @@ export function LanguageDialog({ onClose }: { onClose: () => void }) {
         </>
       }
     >
-      <div
-        className="dialog-fields language-dialog-list"
-        role="listbox"
-        aria-label={tPlain('Language')}
-      >
-        {availableLocales.map((code) => (
-          <label className="dialog-check" key={code}>
-            <input
-              type="radio"
-              name="language-choice"
-              checked={selected === code}
-              onChange={() => setSelected(code)}
-            />
-            {localeLabel(code)}
-            <span className="language-dialog-code">{code}</span>
-          </label>
-        ))}
+      <div className="dialog-fields language-dialog">
+        <input
+          ref={searchRef}
+          type="search"
+          className="language-dialog-search"
+          placeholder={tPlain('Search languages')}
+          aria-label={tPlain('Search languages')}
+          value={query}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+        <div className="language-dialog-list" role="listbox" aria-label={tPlain('Language')}>
+          {filtered.map(({ code }) => (
+            <label className="dialog-check language-dialog-option" key={code}>
+              <input
+                type="radio"
+                name="language-choice"
+                checked={selected === code}
+                onChange={() => setSelected(code)}
+              />
+              <span className="language-dialog-name">{localeLabel(code)}</span>
+              <span className="language-dialog-code">{code}</span>
+            </label>
+          ))}
+          {filtered.length === 0 && (
+            <div className="language-dialog-empty">{tPlain('No matching languages')}</div>
+          )}
+        </div>
       </div>
     </Dialog>
   )

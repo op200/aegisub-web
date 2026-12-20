@@ -96,7 +96,7 @@ export interface CommandApi {
   openSubtitles(options?: { charset?: boolean }): Promise<void>
   openSubtitlesFromVideo(): Promise<void>
   newSubtitles(): Promise<void>
-  saveSubtitles(format?: SubtitleFormat): Promise<void>
+  saveSubtitles(format?: SubtitleFormat, options?: { download?: boolean }): Promise<void>
   /** Paste over：字段与目标行由对话框决定（command/edit.cpp paste_over） */
   openPasteOver(lines: Omit<SubtitleCue, 'id'>[], targetIds: string[]): void
   openVideo(): Promise<void>
@@ -113,8 +113,8 @@ export interface CommandApi {
   /** audio/scroll/left|right：audio_box.cpp ScrollAudioBy（像素，正数=视图右移） */
   scrollAudioBy(deltaPx: number): void
   setStatus(message: string): void
-  sendVideoAction(type: string): void
-  sendAudioAction(type: string, range?: { startMs: number; endMs: number }): void
+  sendVideoAction(type: string, range?: { endMs?: number }): void
+  sendAudioAction(type: string, range?: { startMs: number; endMs?: number }): void
   moveSelection(direction: number): void
   moveSelectionOrCreate(resetDefault?: boolean): void
   selectLines(ids: string[]): void
@@ -283,7 +283,7 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
   'subtitle/new': { run: (_, api) => void api.newSubtitles() },
   'subtitle/open': { run: (_, api) => void api.openSubtitles() },
   'subtitle/save': { run: (_, api) => void api.saveSubtitles() },
-  'subtitle/save/as': { run: (_, api) => void api.saveSubtitles() },
+  'subtitle/save/as': { run: (_, api) => void api.saveSubtitles(undefined, { download: true }) },
   'tool/export': { run: (_, api) => api.openDialog('export') },
   'subtitle/properties': {
     run: (_, api) => api.openDialog('properties'),
@@ -848,7 +848,8 @@ export const COMMAND_REGISTRY: Record<string, CommandDef> = {
     run: (ctx, api) => {
       if (ctx.activeCue) {
         api.setVideoTime(ctx.activeCue.startMs)
-        api.sendVideoAction('play')
+        // 对齐桌面 VideoController::PlayLine：播放到行尾帧停止（同时限定视频播放音频范围）
+        api.sendVideoAction('play', { endMs: ctx.activeCue.endMs })
       }
     },
     enabled: (ctx) => Boolean(ctx.videoMedia),

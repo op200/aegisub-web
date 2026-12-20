@@ -18,6 +18,8 @@ __attribute__((used)) static const void* const kAegisubAbiRefs[] = {
     reinterpret_cast<const void*>(&aegisub_document_configure),
     reinterpret_cast<const void*>(&aegisub_document_notify_selection),
     reinterpret_cast<const void*>(&aegisub_document_notify_text_selection),
+    reinterpret_cast<const void*>(&aegisub_document_history_json),
+    reinterpret_cast<const void*>(&aegisub_document_import_history_json),
     reinterpret_cast<const void*>(&aegisub_core_free),
     reinterpret_cast<const void*>(&aegisub_core_last_error),
 };

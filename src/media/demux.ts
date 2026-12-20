@@ -114,11 +114,12 @@ export function readEncodedChunks(
   startSec: number,
   streamIndex?: number,
   seekFlag?: AVSeekFlag,
+  endSec?: number,
 ): ReadableStream<EncodedVideoChunk | EncodedAudioChunk> {
   const mediaType = type === 'video' ? AVMEDIA_TYPE_VIDEO : AVMEDIA_TYPE_AUDIO
   const packets = demuxer.readAVPacket(
     Math.max(0, startSec),
-    undefined,
+    endSec,
     mediaType,
     streamIndex,
     seekFlag,

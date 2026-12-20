@@ -140,7 +140,8 @@ const state4Ptr = module_._aegisub_document_state_json(doc)
 const state4 = JSON.parse(module_.UTF8ToString(state4Ptr))
 module_._aegisub_core_free(state4Ptr)
 if (state4.document.attachments.length !== 1) throw new Error('attachment not added')
-if (state4.document.attachments[0].name !== 'test_0.ttf') throw new Error('attachment name mismatch')
+if (state4.document.attachments[0].name !== 'test_0.ttf')
+  throw new Error('attachment name mismatch')
 
 // 6. export ASS（ABI v7：clean / saveUiState / propertiesJson 覆盖）
 const sizePtr = module_._malloc(4)
@@ -246,7 +247,8 @@ function cueText() {
 function applyText(text, label, amend) {
   const cmds = cstr(JSON.stringify([{ type: 'updateCue', id: cueId, patch: { text } }]))
   const lbl = cstr(label)
-  if (module_._aegisub_document_apply_json(doc, cmds, lbl, amend) !== 0) throw new Error('applyText failed')
+  if (module_._aegisub_document_apply_json(doc, cmds, lbl, amend) !== 0)
+    throw new Error('applyText failed')
   free(cmds)
   free(lbl)
 }
@@ -256,7 +258,8 @@ applyText('amend-2', 'amend test', 1)
 if (cueText() !== 'amend-2') throw new Error('amend apply mismatch')
 module_._aegisub_document_undo(doc)
 console.log('coalesced amend undo ->', cueText())
-if (cueText() !== baseText) throw new Error('consecutive amended edits should coalesce into one undo point')
+if (cueText() !== baseText)
+  throw new Error('consecutive amended edits should coalesce into one undo point')
 
 applyText('cmd-1', 'amend test', 0)
 applyText('cmd-2', 'amend test', 0)

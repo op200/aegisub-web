@@ -264,6 +264,7 @@ export const DEFAULT_CONFIG = {
     'Fonts Collector Destination': '?script',
     Last: { Audio: '', Automation: '', Keyframes: '', Subtitles: '', Timecodes: '', Video: '' },
     Screenshot: '?video',
+    'Subtitles Save': '/subtitles_save',
   },
   Provider: {
     Audio: { FFmpegSource: { 'Decode Error Handling': 'ignore' } },

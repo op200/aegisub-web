@@ -45,6 +45,12 @@ int32_t aegisub_document_notify_selection(aegisub_document_t document, const cha
 int32_t aegisub_document_notify_text_selection(aegisub_document_t document, int32_t pos, int32_t sel_start, int32_t sel_end);
 /// 运行时配置（undo_levels = Limits/Undo Levels）
 int32_t aegisub_document_configure(aegisub_document_t document, int32_t undo_levels);
+/// 导出当前文档的会话历史（撤销/重做栈）JSON：limit > 0 时每栈仅导出最近 limit 条。
+/// 每条快照包含 label、ass 文本、cueIds（按事件顺序）、selected/activeId/textSelection。
+const char *aegisub_document_history_json(aegisub_document_t document, int32_t limit);
+/// 从会话历史 JSON 恢复文档与撤销/重做栈：快照中的原始行 id 会统一重映射为本次运行期的
+/// 新 id（跨快照保持一致且不与后续新建行冲突），并恢复栈顶选区/文本选区。返回 0 成功。
+int32_t aegisub_document_import_history_json(aegisub_document_t document, const char *history_json);
 void aegisub_core_free(const void *memory);
 const char *aegisub_core_last_error(void);
 

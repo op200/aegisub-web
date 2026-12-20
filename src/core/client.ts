@@ -6,7 +6,14 @@ import type {
   SearchSettings,
 } from '../workers/protocol'
 import type { ExportOptions, ParseOptions } from './formats'
-import type { CoreCommand, CoreState, SubtitleDocument, SubtitleFormat } from './types'
+import type {
+  CoreCommand,
+  CoreHistorySnapshot,
+  CoreSessionExport,
+  CoreState,
+  SubtitleDocument,
+  SubtitleFormat,
+} from './types'
 
 type CoreRequestPayload = CoreRequest extends infer Request
   ? Request extends { id: number }
@@ -24,7 +31,7 @@ export class CoreClient {
   private pending = new Map<
     number,
     {
-      resolve: (value: CoreState | Uint8Array | SearchMatch[] | number) => void
+      resolve: (value: CoreState | Uint8Array | SearchMatch[] | number | CoreSessionExport) => void
       reject: (error: Error) => void
     }
   >()
@@ -112,6 +119,20 @@ export class CoreClient {
   redo(): Promise<CoreState> {
     return this.request<CoreState>({ method: 'redo' })
   }
+  /** 导出当前文档与最近 limit 条撤销/重做快照 */
+  exportSession(limit: number): Promise<CoreSessionExport> {
+    return this.request<CoreSessionExport>({ method: 'exportSession', limit })
+  }
+  /** 从自动持久化的会话恢复文档、撤销/重做栈与选区 */
+  importSession(session: {
+    document: SubtitleDocument
+    history: CoreHistorySnapshot
+    selected: string[]
+    activeId: string | null
+    textSelection: { pos: number; start: number; end: number }
+  }): Promise<CoreState> {
+    return this.request<CoreState>({ method: 'importSession', ...session })
+  }
   /** 选中/活动行实时同步核心：修订撤销栈顶条目（fire-and-forget，无响应） */
   notifySelection(ids: string[], activeId: string | null): void {
     this.worker.postMessage({ method: 'notifySelection', ids, activeId } satisfies CoreRequest)
@@ -150,14 +171,16 @@ export class CoreClient {
     this.worker.terminate()
   }
 
-  private request<T extends CoreState | Uint8Array | SearchMatch[] | number>(
+  private request<T extends CoreState | Uint8Array | SearchMatch[] | number | CoreSessionExport>(
     payload: CoreRequestPayload,
     transfer: Transferable[] = [],
   ): Promise<T> {
     const id = this.nextId++
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, {
-        resolve: resolve as (value: CoreState | Uint8Array | SearchMatch[] | number) => void,
+        resolve: resolve as (
+          value: CoreState | Uint8Array | SearchMatch[] | number | CoreSessionExport,
+        ) => void,
         reject,
       })
       this.worker.postMessage({ ...payload, id } as CoreRequest, transfer)
@@ -165,5 +188,6 @@ export class CoreClient {
   }
 }
 
-const isCoreState = (value: CoreState | Uint8Array | SearchMatch[] | number): value is CoreState =>
-  typeof value === 'object' && value !== null && 'document' in value
+const isCoreState = (
+  value: CoreState | Uint8Array | SearchMatch[] | number | CoreSessionExport,
+): value is CoreState => typeof value === 'object' && value !== null && 'document' in value

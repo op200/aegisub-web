@@ -549,6 +549,9 @@ export function SubtitleGrid({
   // 拖动块选（base_grid.cpp holding 状态：锚点行 + 上次停留行）
   const dragRef = useRef<{ anchorIndex: number; anchorId: string } | null>(null)
   const dragLastRowRef = useRef(-1)
+  // 最近一次触发 MakeRowVisible 的活动行（OnActiveLineChanged 只在活动行变化时滚动；
+  // 同时记录 restoreToken，文档载入时即使活动行 id 与上一文档相同也重新确保可见）
+  const lastScrolledActiveRef = useRef<{ activeId: string; restoreToken?: number } | null>(null)
   // 触摸拖动滚动：触摸屏没有滚轮，单指拖动 = 滚动列表（水平+垂直），轻点 = 选择行
   const touchDragRef = useRef<{
     pointerId: number
@@ -914,6 +917,20 @@ export function SubtitleGrid({
     const clamped = Math.max(0, Math.min(row, Math.max(0, cues.length - 1)))
     setScroll(clamped * rowHeight)
   }
+
+  // base_grid.cpp OnActiveLineChanged：活动行变化时 MakeRowVisible。页面启动恢复选区
+  // （session / 最近文件）、键盘移动、查找、撤销、Agent 等改 activeId 的路径都会走到这里；
+  // 鼠标按下/拖动时源码先还原旧滚动位置、松开再滚动（OnMouseEvent / LeftUp），故按住指针
+  // 期间不滚，交由 endDrag 处理。滚动恢复 effect 在 hook 顺序上更早，先 ScrollTo 再确保活动行可见
+  useEffect(() => {
+    if (!activeId || activeRowIndex < 0) return
+    const token = scrollRestore?.token
+    const last = lastScrolledActiveRef.current
+    if (last?.activeId === activeId && last.restoreToken === token) return
+    lastScrolledActiveRef.current = { activeId, restoreToken: token }
+    if (dragRef.current || touchDragRef.current) return
+    makeRowVisible(activeRowIndex)
+  })
 
   const endDrag = (event: React.PointerEvent<HTMLDivElement>) => {
     // 触摸拖动结束：未移动则视为轻点选择；移动过则仅结束滚动

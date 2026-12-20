@@ -340,6 +340,13 @@ export class WebCodecsVideoSource {
       .catch(() => undefined)
   }
 
+  /** 寻址并等待解码/绘制完成（视频栏截图复用当前解码器时使用） */
+  async seekAndWait(timeMs: number): Promise<void> {
+    if (this.destroyed) return
+    this.seek(timeMs)
+    await this.seekJob
+  }
+
   private async doSeek(targetMs: number, version: number): Promise<void> {
     const superseded = () => this.destroyed || version !== this.seekVersion
     const abandon = () => {

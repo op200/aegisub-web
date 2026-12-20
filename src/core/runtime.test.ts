@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { createDocument } from './defaults'
+import { exportSubtitle } from './formats'
 import { TypeScriptCoreRuntime } from './runtime'
 
 describe('core runtime', () => {
@@ -223,5 +224,57 @@ describe('core runtime', () => {
     expect(undone.textSelection).toEqual({ pos: 5, start: 2, end: 5 })
     const redone = runtime.redo()
     expect(redone.textSelection).toEqual({ pos: 7, start: 7, end: 7 })
+  })
+
+  it('exports and imports session history across runtimes', () => {
+    const runtime = new TypeScriptCoreRuntime(createDocument())
+    const id = runtime.getState().document.cues[0].id
+    runtime.apply([{ type: 'updateCue', id, patch: { text: 'first' } }], 'Edit text')
+    runtime.apply([{ type: 'updateCue', id, patch: { text: 'second' } }], 'Edit text')
+    runtime.notifySelection([id], id)
+    runtime.notifyTextSelection(3, 1, 3)
+    const exported = runtime.exportHistory(6)
+    expect(exported.undo).toHaveLength(3)
+
+    const restored = new TypeScriptCoreRuntime(createDocument())
+    const state = restored.importHistory(exported, {
+      format: 'ass',
+      sourceName: 'test.ass',
+      revision: 2,
+    })
+    expect(state?.document.cues[0].text).toBe('second')
+    expect(state?.canUndo).toBe(true)
+    expect(state?.selected).toEqual([id])
+    expect(state?.activeId).toBe(id)
+    expect(state?.textSelection).toEqual({ pos: 3, start: 1, end: 3 })
+    expect(restored.undo().document.cues[0].text).toBe('first')
+    expect(restored.redo().document.cues[0].text).toBe('second')
+  })
+
+  it('imports ASS history entries by remapping cue ids', () => {
+    const runtime = new TypeScriptCoreRuntime(createDocument())
+    const id = runtime.getState().document.cues[0].id
+    const after = runtime.apply([{ type: 'updateCue', id, patch: { text: 'Edited' } }], 'Edit text')
+    const ass = exportSubtitle(after.document, 'ass') as string
+    const restored = new TypeScriptCoreRuntime(createDocument())
+    const state = restored.importHistory(
+      {
+        undo: [
+          {
+            label: 'Edit text',
+            ass,
+            cueIds: [id],
+            selected: [id],
+            activeId: id,
+            textSelection: { pos: 0, start: 0, end: 0 },
+          },
+        ],
+        redo: [],
+      },
+      { format: 'ass', sourceName: 'test.ass', revision: 1 },
+    )
+    expect(state?.document.cues[0].id).toBe(id)
+    expect(state?.document.cues[0].text).toBe('Edited')
+    expect(state?.selected).toEqual([id])
   })
 })

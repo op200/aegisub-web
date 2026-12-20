@@ -398,11 +398,21 @@ export function getLocale(): string {
   return currentLocale
 }
 
-/** LINGUAS（源码 po/ 目录原样引用）：语言码列表，保持源文件顺序 */
-export const availableLocales: string[] = linguasRaw
-  .split('\n')
-  .map((line) => line.trim())
-  .filter((line) => line !== '' && !line.startsWith('#'))
+/** 英文是源语言，无 po 文件（对应源码 PickLanguage 固定插入的 en_US） */
+const ENGLISH_LOCALE = 'en_US'
+
+/** 可选语言列表：英文固定在最前（aegisublocale.cpp langs.insert(begin, "en_US")），其余保持 LINGUAS 顺序 */
+export const availableLocales: string[] = [
+  ENGLISH_LOCALE,
+  ...linguasRaw
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line !== '' && !line.startsWith('#')),
+]
+
+function emptyCatalog(): Catalog {
+  return { headers: new Map(), exact: new Map(), loose: new Map() }
+}
 
 function joinBase(rel: string): string {
   const base = import.meta.env.BASE_URL || '/'
@@ -413,6 +423,11 @@ function joinBase(rel: string): string {
 export function loadLocale(code: string): Promise<Catalog | null> {
   const loaded = catalogs.get(code)
   if (loaded) return Promise.resolve(loaded)
+  if (code === ENGLISH_LOCALE) {
+    const catalog = emptyCatalog()
+    catalogs.set(code, catalog)
+    return Promise.resolve(catalog)
+  }
   const inflight = pending.get(code)
   if (inflight) return inflight
   const task = fetch(joinBase(`locales/${code}.po`))
@@ -436,28 +451,90 @@ export async function setLocale(code: string): Promise<void> {
   notify()
 }
 
+/** gettext @script 后缀 → BCP 47 脚本子标签（ISO 15924 四字母代码） */
+const SCRIPT_TAGS: Record<string, string> = {
+  latin: 'Latn',
+  cyrillic: 'Cyrl',
+}
+
 /** 语言码 → BCP 47（zh_CN → zh-CN，sr_RS@latin → sr-Latn-RS） */
 function codeToBcp47(code: string): string {
   const [base, script] = code.split('@')
   const parts = base.split('_')
   if (parts.length >= 2) parts[1] = parts[1].toUpperCase()
   if (script) {
-    const s = script.charAt(0).toUpperCase() + script.slice(1)
-    parts.splice(1, 0, s)
+    const lower = script.toLowerCase()
+    const tag = SCRIPT_TAGS[lower] ?? lower.charAt(0).toUpperCase() + lower.slice(1)
+    parts.splice(1, 0, tag)
   }
   return parts.join('-')
 }
 
-/** 语言显示名（按当前 UI 语言渲染，如 zh_CN 下显示 "法语"；失败回退语言码） */
-export function localeLabel(code: string): string {
-  const bcp = codeToBcp47(code)
-  const displayLocales = currentLocale ? [codeToBcp47(currentLocale), 'en'] : undefined
+const displayNamesCache = new Map<string, Intl.DisplayNames | null>()
+
+function getDisplayNames(locales: string | string[] | undefined): Intl.DisplayNames | null {
+  const key = Array.isArray(locales) ? locales.join(',') : (locales ?? '')
+  const cached = displayNamesCache.get(key)
+  if (cached !== undefined) return cached
   try {
-    const dn = new Intl.DisplayNames(displayLocales, { type: 'language' })
-    return dn.of(bcp) ?? code
+    const dn = new Intl.DisplayNames(locales, { type: 'language' })
+    displayNamesCache.set(key, dn)
+    return dn
+  } catch {
+    displayNamesCache.set(key, null)
+    return null
+  }
+}
+
+function displayNameIn(code: string, locales: string | string[] | undefined): string {
+  const dn = getDisplayNames(locales)
+  if (!dn) return code
+  try {
+    return dn.of(codeToBcp47(code)) ?? code
   } catch {
     return code
   }
+}
+
+/** 语言显示名（按当前 UI 语言渲染，如 zh_CN 下显示 "法语"；失败回退语言码） */
+export function localeLabel(code: string): string {
+  const displayLocales = currentLocale ? [codeToBcp47(currentLocale), 'en'] : undefined
+  return displayNameIn(code, displayLocales)
+}
+
+/** 语言原始名（该语言自身的写法，如 ja → "日本語"） */
+export function localeNativeName(code: string): string {
+  return displayNameIn(code, [codeToBcp47(code)])
+}
+
+/** 语言英文名（如 ja → "Japanese"） */
+export function localeEnglishName(code: string): string {
+  return displayNameIn(code, ['en'])
+}
+
+/** 语言条目的搜索字段：语言标签、当前界面语言名、原始名、英文名 */
+export function languageSearchFields(code: string): string[] {
+  return [code, localeLabel(code), localeNativeName(code), localeEnglishName(code)]
+}
+
+function isSubsequence(needle: string, haystack: string): boolean {
+  let i = 0
+  for (let j = 0; j < haystack.length && i < needle.length; j += 1) {
+    if (haystack[j] === needle[i]) i += 1
+  }
+  return i === needle.length
+}
+
+/** 模糊匹配：查询按空白分词，每个词须为任一字段的子序列（忽略大小写与 _ - 分隔符） */
+export function matchesLanguageQuery(fields: readonly string[], query: string): boolean {
+  const tokens = query
+    .toLowerCase()
+    .split(/\s+/)
+    .map((token) => token.replace(/[_-]/g, ''))
+    .filter(Boolean)
+  if (tokens.length === 0) return true
+  const haystacks = fields.map((field) => field.toLowerCase().replace(/[_-]/g, ''))
+  return tokens.every((token) => haystacks.some((hay) => isSubsequence(token, hay)))
 }
 
 /**

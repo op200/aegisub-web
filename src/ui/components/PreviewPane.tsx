@@ -45,6 +45,14 @@ import { SLIDER_PALETTES, useSystemTheme } from '../theme'
 import { probeLocalFonts } from './dialogs'
 import { MenuPopup } from './MenuPopup'
 
+export interface PreviewCaptureHandle {
+  /** 复用视频栏现有截图管线生成原始分辨率画布；timeMs 与当前时间不同时临时寻址并恢复 */
+  captureFrameCanvas(
+    kind: 'full' | 'raw' | 'subs',
+    timeMs?: number,
+  ): Promise<HTMLCanvasElement | null>
+}
+
 interface PreviewPaneProps {
   document: SubtitleDocument
   media: MediaSource | null
@@ -53,7 +61,7 @@ interface PreviewPaneProps {
   onTimeChange: (timeMs: number) => void
   onDurationChange: (durationMs: number) => void
   onOpenMedia: () => void
-  mediaAction: { sequence: number; type: string }
+  mediaAction: { sequence: number; type: string; endMs?: number }
   onCommand: (id: string) => void
   /** amend = 修订上一次提交（源码 VisualTool::commit_id）：同一次拖拽内的连续提交才合并为
    *  一个撤销点（visual_tool.cpp OnMouseEvent 末尾左键抬起即 commit_id = -1） */
@@ -113,6 +121,16 @@ interface PreviewPaneProps {
   videoColorspace: YcbcrColorspace
   /** 播放音量增益（源码唯一 audio player 同时供视频出声，AudioPane 音量滑条统一控制） */
   playbackGain: number
+  /** 视频播放音频外部化：音频栏共享播放器可用时静音 <video>，由共享播放器出声 */
+  externalAudio?: boolean
+  /** 视频开始播放：请求共享音频播放器从 startMs 播放（endMs 为行尾范围，null=播到末尾） */
+  onVideoAudioPlay?: (startMs: number, endMs: number | null) => void
+  /** 视频停止播放：请求共享音频播放器停止 */
+  onVideoAudioStop?: () => void
+  /** 一次性动作已消费（App 清空动作类型，避免重挂载/依赖变化重放） */
+  onActionConsumed?: (sequence: number) => void
+  /** Agent 视频截图复用视频栏原有截图管线（注册捕获句柄） */
+  captureHandleRef?: { current: PreviewCaptureHandle | null }
   style?: CSSProperties
 }
 
@@ -1566,6 +1584,73 @@ function elementToAppMs(seconds: number, firstFrameOffsetSec: number): number {
  */
 const SEEK_TRUNCATION_LEAD_MS = 1
 
+/** 等待媒体事件（loadedmetadata/loadeddata/seeked），带超时与错误处理 */
+function waitForMediaEvent(
+  video: HTMLVideoElement,
+  event: string,
+  timeoutMs: number,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const cleanup = () => {
+      window.clearTimeout(timer)
+      video.removeEventListener(event, onEvent)
+      video.removeEventListener('error', onError)
+    }
+    const onEvent = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      resolve()
+    }
+    const onError = () => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(new Error('视频解码失败'))
+    }
+    const timer = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(new Error(`等待视频 ${event} 超时`))
+    }, timeoutMs)
+    video.addEventListener(event, onEvent, { once: true })
+    video.addEventListener('error', onError, { once: true })
+  })
+}
+
+/** 等待一帧真正呈现到 <video>（用于暂停下 seek 后取帧） */
+function waitForPresentedVideoFrame(video: HTMLVideoElement, timeoutMs = 800): Promise<void> {
+  if (typeof video.requestVideoFrameCallback !== 'function') {
+    return new Promise((resolve) => {
+      window.requestAnimationFrame(() => resolve())
+    })
+  }
+  return new Promise((resolve) => {
+    let settled = false
+    let handle = 0
+    const timer = window.setTimeout(() => {
+      if (settled) return
+      settled = true
+      if (typeof video.cancelVideoFrameCallback === 'function') {
+        try {
+          video.cancelVideoFrameCallback(handle)
+        } catch {
+          // 已触发
+        }
+      }
+      resolve()
+    }, timeoutMs)
+    handle = video.requestVideoFrameCallback(() => {
+      if (settled) return
+      settled = true
+      window.clearTimeout(timer)
+      resolve()
+    })
+  })
+}
+
 /** 自定义 Seek 滑块，与 video_slider.cpp 绘制一致（轨道 + 箭头游标 + 关键帧刻度 + 底部选区条） */
 function VideoSliderControl({
   maxFrame,
@@ -1919,6 +2004,11 @@ export function PreviewPane({
   decoderOverride,
   videoColorspace,
   playbackGain,
+  externalAudio = false,
+  onVideoAudioPlay,
+  onVideoAudioStop,
+  onActionConsumed,
+  captureHandleRef,
   style: panelStyle,
 }: PreviewPaneProps) {
   const optionsVersion = useOptionsVersion() // Preferences 提交后重渲染（滑条关键帧/滚轮行为/工具配色）
@@ -1926,6 +2016,16 @@ export function PreviewPane({
   const zoomStageRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  // 视频播放音频外部化回调（ref 保存最新值，避免 App 每帧重渲染触发播放同步 effect 重跑）
+  const onVideoAudioPlayRef = useRef(onVideoAudioPlay)
+  const onVideoAudioStopRef = useRef(onVideoAudioStop)
+  useEffect(() => {
+    onVideoAudioPlayRef.current = onVideoAudioPlay
+    onVideoAudioStopRef.current = onVideoAudioStop
+  }, [onVideoAudioPlay, onVideoAudioStop])
+  // 播放行（video/play/line）的终点：到达后停止视频与共享音频；null = 播到末尾
+  const playEndMsRef = useRef<number | null>(null)
+  const wasPlayingRef = useRef(false)
   // 十字工具坐标读数专用层（不挂 difference 混合，见 .cross-coordinate-overlay）
   const crossTextRef = useRef<HTMLCanvasElement>(null)
   // WebCodecs 视频回退：<video> 无法解码的容器（mkv 等）onError 后切换
@@ -2122,16 +2222,22 @@ export function PreviewPane({
   })
 
   // 视频播放出声与音频栏共用同一音量增益（源码唯一 audio player；<video>.volume
-  // 上限 1.0，经 WebAudio 增益才能覆盖 Aegisub 三次方曲线 >1 的放大区）
+  // 上限 1.0，经 WebAudio 增益才能覆盖 Aegisub 三次方曲线 >1 的放大区）。
+  // 音频外部化（共享播放器可用）时 <video> 静音并拆除 WebAudio 路由，避免双声道
   useEffect(() => {
     const el = videoRef.current
     if (el !== gainVideoRef.current) {
       if (gainVideoRef.current) detachElementGain(gainVideoRef.current)
       gainVideoRef.current = el
     }
-    if (el) setElementGain(el, playbackGain)
+    if (el && externalAudio) {
+      detachElementGain(el)
+      gainVideoRef.current = null
+    } else if (el) {
+      setElementGain(el, playbackGain)
+    }
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- videoRef 挂载随 media.url/wcActive 条件渲染
-  }, [media?.url, wcActive, playbackGain])
+  }, [externalAudio, media?.url, wcActive, playbackGain])
 
   const windowZoomRef = useRef(windowZoom)
   const onWindowZoomChangeRef = useRef(onWindowZoomChange)
@@ -3500,6 +3606,7 @@ export function PreviewPane({
     const clamped = Math.max(0, Math.min(durationMs || value, value))
     const source = wcSourceRef.current
     if (source) {
+      // WebCodecs 源 seek 会先 onPlaying(false) 再恢复播放，playing 过渡 effect 会重启共享音频
       source.seek(clamped)
       onTimeChange(clamped)
       return
@@ -3507,6 +3614,8 @@ export function PreviewPane({
     // 原生 <video>：经单在途通道下发（拖动期间中间目标被丢弃，仅最新目标生效）
     if (videoRef.current) requestVideoSeek(clamped)
     onTimeChange(clamped)
+    // 原生 <video> 播放中 seek 不触发 pause/play 事件，需手动把共享音频跳到新位置
+    if (playing && externalAudio) onVideoAudioPlayRef.current?.(clamped, playEndMsRef.current)
   }
 
   // dummy 视频播放：无 <video> 元素，用 rAF 推进当前时间
@@ -3528,7 +3637,8 @@ export function PreviewPane({
   }, [dummyPlaying, media, onTimeChange])
 
   useEffect(() => {
-    if (!mediaAction.sequence) return
+    if (!mediaAction.sequence || !mediaAction.type) return
+    onActionConsumed?.(mediaAction.sequence)
     const video = videoRef.current
     const wcSource = wcSourceRef.current
     // video_controller.cpp JumpToFrame：按精确帧时间步进（支持 VFR timecodes）
@@ -3634,17 +3744,24 @@ export function PreviewPane({
     }
     switch (mediaAction.type) {
       case 'toggle':
-        if (wcSource) wcSource.toggle()
-        else if (video) {
-          if (video.paused) void video.play()
-          else video.pause()
+        // video/play 语义：播放到末尾（清除 play-line 的行尾限制）
+        if (wcSource) {
+          if (!wcSource.playing) playEndMsRef.current = null
+          wcSource.toggle()
+        } else if (video) {
+          if (video.paused) {
+            playEndMsRef.current = null
+            void video.play()
+          } else video.pause()
         }
         break
       case 'play':
+        playEndMsRef.current = mediaAction.endMs ?? null
         if (wcSource) wcSource.play()
         else if (video?.paused) void video.play()
         break
       case 'stop':
+        playEndMsRef.current = null
         if (wcSource) wcSource.pause()
         else if (video) video.pause()
         break
@@ -3665,7 +3782,38 @@ export function PreviewPane({
     // 依赖它们会让过期 action（如 reset-pan）在每次窗口缩放变化时重放，锁死缩放；
     // saveFrame/copyFrame/copyCoordinates 每轮重建，同理不入依赖
     // oxlint-disable-next-line react/exhaustive-effect-dependencies, react-hooks/exhaustive-deps -- 见上：刻意收窄依赖
-  }, [durationMs, frameCount, frameRate, media, mediaAction, onTimeChange, requestVideoSeek])
+  }, [
+    durationMs,
+    frameCount,
+    frameRate,
+    media,
+    mediaAction,
+    onActionConsumed,
+    onTimeChange,
+    requestVideoSeek,
+  ])
+
+  // 视频播放/停止 → 驱动共享音频播放器（音频栏自动选择 WebCodecs 或原生 <audio> 后端），
+  // 解决 WebCodecs 视频路径无音频输出与 Firefox 原生 MKV 播放音频断音；<video> 同时静音避免双声道
+  useEffect(() => {
+    const wasPlaying = wasPlayingRef.current
+    wasPlayingRef.current = playing
+    if (playing && !wasPlaying) {
+      if (externalAudio) onVideoAudioPlayRef.current?.(currentRef.current, playEndMsRef.current)
+    } else if (!playing && wasPlaying) {
+      if (externalAudio) onVideoAudioStopRef.current?.()
+    }
+  }, [externalAudio, playing])
+
+  // play-line：到达行尾时间后停止视频（playing 变 false 会同步停止共享音频）
+  useEffect(() => {
+    if (!playing) return
+    const endMs = playEndMsRef.current
+    if (endMs === null || currentTimeMs < endMs) return
+    const wcSource = wcSourceRef.current
+    if (wcSource) wcSource.pause()
+    else videoRef.current?.pause()
+  }, [currentTimeMs, playing])
 
   /**
    * 视觉工具特征命中（visual_tool.cpp OnMouseEvent：取最高 layer；
@@ -4817,6 +4965,163 @@ export function PreviewPane({
     }
   }
 
+  /** 复用视频栏现有截图管线；指定不同时间时临时寻址当前解码通道，完成后恢复原帧与播放状态 */
+  const captureFrameCanvasAt = async (
+    kind: 'full' | 'raw' | 'subs',
+    timeMs?: number,
+  ): Promise<HTMLCanvasElement | null> => {
+    const originalTimeMs = currentRef.current
+    const targetTimeMs = timeMs ?? originalTimeMs
+    const sameTime = Math.abs(targetTimeMs - originalTimeMs) < 1
+    const storageWidth = media?.dummy ? media.dummy.width : intrinsicWidth
+    const storageHeight = media?.dummy ? media.dummy.height : intrinsicHeight
+    const renderSubtitlesAt = async (time: number): Promise<void> => {
+      if (!assRenderer) return
+      await assRenderer.renderAsync(time, storageWidth, storageHeight)
+    }
+    const restoreSubtitles = async (): Promise<void> => {
+      if (sameTime || !assRenderer) return
+      try {
+        await assRenderer.renderAsync(originalTimeMs, storageWidth, storageHeight)
+      } catch {
+        // 恢复失败不影响截图结果
+      }
+    }
+    const missingRenderer = (): null => {
+      logError(
+        'subtitle',
+        `Snapshot failed: JASSUB/libass renderer is not available${assError ? ` (${assError})` : ''}`,
+      )
+      return null
+    }
+
+    // 仅字幕：不触碰视频解码，按目标时间渲染字幕后合成透明底画布
+    if (kind === 'subs') {
+      if (!assRenderer) return missingRenderer()
+      await renderSubtitlesAt(targetTimeMs)
+      const canvas = buildFrameCanvas('subs')
+      await restoreSubtitles()
+      return canvas
+    }
+
+    // dummy / 无视频：背景由 buildFrameCanvas 处理，仅字幕需要按目标时间重渲染
+    if (!media || media.dummy || !media.url) {
+      if (kind === 'full') {
+        if (!assRenderer) return missingRenderer()
+        await renderSubtitlesAt(targetTimeMs)
+      }
+      const canvas = buildFrameCanvas(kind)
+      await restoreSubtitles()
+      return canvas
+    }
+
+    // 当前帧：完全复用视频栏现有截图逻辑，不触碰播放/解码状态
+    if (sameTime) {
+      if (kind === 'full') {
+        if (!assRenderer) return missingRenderer()
+        await renderSubtitlesAt(targetTimeMs)
+      }
+      return buildFrameCanvas(kind)
+    }
+
+    // 指定不同时间：临时寻址视频栏正在使用的解码通道，截图后恢复
+    if (wcActive) {
+      const source = wcSourceRef.current
+      if (!source) throw new Error('视频尚未就绪，无法截图')
+      const originalSourceTime = source.currentTime
+      const wasPlaying = source.playing
+      let canvas: HTMLCanvasElement | null = null
+      try {
+        if (wasPlaying) source.pause()
+        await source.seekAndWait(targetTimeMs)
+        colorRedrawRef.current()
+        if (kind === 'full') {
+          if (!assRenderer) return missingRenderer()
+          await renderSubtitlesAt(targetTimeMs)
+        }
+        canvas = buildFrameCanvas(kind)
+      } finally {
+        try {
+          await source.seekAndWait(originalSourceTime)
+          colorRedrawRef.current()
+        } catch {
+          // 忽略恢复失败
+        }
+        if (wasPlaying) source.play()
+        await restoreSubtitles()
+      }
+      return canvas
+    }
+
+    const video = videoRef.current
+    if (!video) throw new Error('视频尚未就绪，无法截图')
+    const originalElementTime = video.currentTime
+    const wasPaused = video.paused
+    let canvas: HTMLCanvasElement | null = null
+    try {
+      if (!wasPaused) video.pause()
+      if (video.readyState < 1) {
+        await waitForMediaEvent(video, 'loadedmetadata', 6000)
+      }
+      const offsetMs = ptsToMs(firstFrameOffsetSecRef.current)
+      const videoDurationMs =
+        Number.isFinite(video.duration) && video.duration > 0 ? video.duration * 1000 : undefined
+      const clampedTargetMs = Math.max(
+        0,
+        Math.min(
+          videoDurationMs !== undefined ? videoDurationMs - offsetMs : targetTimeMs,
+          targetTimeMs,
+        ),
+      )
+      const targetElementTime =
+        (clampedTargetMs + SEEK_TRUNCATION_LEAD_MS) / 1000 + firstFrameOffsetSecRef.current
+      if (Math.abs(video.currentTime - targetElementTime) > 0.0005) {
+        const seeked = waitForMediaEvent(video, 'seeked', 6000)
+        video.currentTime = targetElementTime
+        await seeked
+      } else if (video.readyState < 2) {
+        await waitForMediaEvent(video, 'loadeddata', 6000)
+      }
+      await waitForPresentedVideoFrame(video)
+      colorRedrawRef.current()
+      if (kind === 'full') {
+        if (!assRenderer) return missingRenderer()
+        await renderSubtitlesAt(targetTimeMs)
+      }
+      canvas = buildFrameCanvas(kind)
+    } finally {
+      try {
+        if (Math.abs(video.currentTime - originalElementTime) > 0.0005) {
+          const seeked = waitForMediaEvent(video, 'seeked', 6000)
+          video.currentTime = originalElementTime
+          await seeked
+          await waitForPresentedVideoFrame(video)
+          colorRedrawRef.current()
+        }
+      } catch {
+        // 忽略恢复失败
+      }
+      if (!wasPaused) {
+        try {
+          await video.play()
+        } catch {
+          // 自动播放限制等
+        }
+      }
+      await restoreSubtitles()
+    }
+    return canvas
+  }
+
+  useEffect(() => {
+    if (!captureHandleRef) return
+    const handle: PreviewCaptureHandle = { captureFrameCanvas: captureFrameCanvasAt }
+    captureHandleRef.current = handle
+    return () => {
+      if (captureHandleRef.current === handle) captureHandleRef.current = null
+    }
+  })
+
   const copyCoordinates = () => {
     const pos = mousePosRef.current
     if (!pos) return
@@ -5083,6 +5388,7 @@ export function PreviewPane({
                 ref={videoRef}
                 src={media.url}
                 preload="metadata"
+                muted={externalAudio}
                 style={{
                   width: `${mediaCssSize(intrinsicWidth)}px`,
                   height: `${mediaCssSize(intrinsicHeight)}px`,
