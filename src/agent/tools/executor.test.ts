@@ -6,8 +6,68 @@ import type {
   MediaReadAudioResult,
   MediaReadVideoResult,
 } from '../bridge'
+import { helpGet } from '../helpDocs'
 import type { AudioPart, ImagePart, VideoPart } from '../types'
 import { executeTool } from './executor'
+
+it.each([
+  ['lua', { action: 'run_script', code: 'error()' }],
+  ['ui_action', { action: 'waitFor', selector: '#missing' }],
+] as const)('propagates %s failures to the caller', async (tool, args) => {
+  const failure = { ok: false, error: 'failed' }
+  const fail = vi.fn(async () => failure)
+  const bridge = {
+    automation: { runScript: fail },
+    ui: { waitFor: fail },
+  } as unknown as AgentBridge
+  const result = await executeTool(tool, args, { bridge })
+  expect(result.isError).toBe(true)
+  expect(JSON.parse(result.text)).toEqual(failure)
+})
+
+describe('Agent and MCP documentation queries', () => {
+  const list = vi.fn(async () => ({ count: 0, commands: {} }))
+  const bridge = {
+    help: { get: helpGet },
+    commands: { list, run: async () => ({ ok: false, error: 'disabled' }) },
+  } as unknown as AgentBridge
+  it('marks unknown topics and failed commands as errors but accepts empty searches', async () => {
+    const missing = await executeTool('help', { topic: 'not.a.topic' }, { bridge })
+    expect(missing.isError).toBe(true)
+    expect(JSON.parse(missing.text).hint).toContain('help({})')
+    expect((await executeTool('run_command', { id: 'disabled' }, { bridge })).isError).toBe(true)
+    const none = await executeTool('help', { search: 'no-such-query-123' }, { bridge })
+    expect(none.isError).toBeUndefined()
+    expect(JSON.parse(none.text)).toMatchObject({ count: 0, results: [] })
+  })
+
+  it('passes pagination through and validates the declared bounds', async () => {
+    const args = { query: 'play', offset: 3, limit: 5 }
+    await executeTool('list_commands', args, { bridge })
+    expect(list).toHaveBeenCalledWith(args)
+    const page = await executeTool('help', { search: 'tool:', offset: 2, limit: 1 }, { bridge })
+    expect(JSON.parse(page.text)).toMatchObject({ offset: 2, returned: 1, nextOffset: 3 })
+    expect((await executeTool('help', { limit: 51 }, { bridge })).isError).toBe(true)
+    expect((await executeTool('list_commands', { offset: -1 }, { bridge })).isError).toBe(true)
+    expect((await executeTool('list_commands', { limit: 0 }, { bridge })).isError).toBe(true)
+  })
+
+  it.each(['help', 'list_commands', 'read_source'])(
+    'rejects unknown %s fields instead of returning unrelated results',
+    async (name) => {
+      const args = name === 'read_source' ? { action: 'list', qurey: 'play' } : { qurey: 'play' }
+      const result = await executeTool(name, args, { bridge })
+      expect(result.isError).toBe(true)
+      expect(result.text).toContain('args.qurey: unknown property')
+    },
+  )
+
+  it('never emits broken JSON when the caller supplies a smaller result budget', async () => {
+    const short = await executeTool('help', { topic: 'intro' }, { bridge, maxResultChars: 100 })
+    expect(short.isError).toBe(true)
+    expect(JSON.parse(short.text)).toHaveProperty('error')
+  })
+})
 
 function audioResult(audio?: AudioPart): MediaReadAudioResult {
   return {
@@ -89,8 +149,33 @@ describe('read_media tool', () => {
     expect(result.audios).toEqual([audio])
     expect(result.videos).toEqual([video])
     expect(result.images).toBeUndefined()
-    expect(result.text).toContain('input_audio')
-    expect(result.text).toContain('video_url')
+    expect(JSON.parse(result.text)).toMatchObject({
+      audio: { attached: true },
+      video: { attached: true },
+    })
+  })
+
+  it.each([1, 8])('respects frames=%i when direct video falls back to images', async (count) => {
+    const frames = Array.from({ length: 8 }, (): ImagePart => ({
+      mimeType: 'image/jpeg',
+      data: 'Rg==',
+    }))
+    const readVideo = vi.fn(async () => videoResult({ frames }))
+    const result = await executeTool(
+      'read_media',
+      { kind: 'video', frames: count },
+      {
+        bridge: stubBridge({ readVideo }),
+        supportsVision: true,
+        supportsVideo: true,
+        videoTransport: 'direct',
+      },
+    )
+    expect(readVideo).toHaveBeenCalledWith(
+      expect.objectContaining({ includeVideo: true, frames: count }),
+    )
+    expect(result.images).toHaveLength(count)
+    expect(JSON.parse(result.text).video.framesAttached).toBe(count)
   })
 
   it('uses sampled frames plus audio for Responses-style video transport', async () => {
@@ -118,7 +203,7 @@ describe('read_media tool', () => {
     expect(result.videos).toBeUndefined()
     expect(result.audios).toHaveLength(1)
     expect(result.images).toHaveLength(2)
-    expect(result.text).toContain('video_read')
+    expect(JSON.parse(result.text).video).toMatchObject({ mode: 'frames', framesAttached: 2 })
   })
 
   it('ignores zero placeholder range fields when cue range is given', async () => {
@@ -222,6 +307,57 @@ describe('screenshot tool', () => {
         height: 180,
       }),
     )
+  })
+})
+
+describe('subtitle tool result limits', () => {
+  it.each(['read_subtitles', 'read_selection'])(
+    'returns a complete page of %s with a usable cursor',
+    async (tool) => {
+      const rows = Array.from({ length: 3000 }, (_, i) => i * 2)
+      const lineNumbers = rows.map((row) => row + 1)
+      const read = async ({ offset = 0 }) => ({
+        offset,
+        returned: 100,
+        truncated: true,
+        nextOffset: offset + 100,
+        ...(tool === 'read_selection'
+          ? { count: rows.length, rows, lineNumbers }
+          : { totalMatched: rows.length }),
+        cues: rows.slice(offset, offset + 100).map((row) => ({ row, text: '字幕'.repeat(150) })),
+      })
+      const bridge = { subtitles: { read, getSelection: read } } as unknown as AgentBridge
+      const first = await executeTool(tool, { offset: 20 }, { bridge })
+      expect(first.isError).toBeUndefined()
+      expect(first.text.length).toBeLessThanOrEqual(20000)
+      const page = JSON.parse(first.text)
+      expect(page.returned).toBeGreaterThan(0)
+      expect(page.returned).toBeLessThan(100)
+      expect(page.cues).toHaveLength(page.returned)
+      expect(page.nextOffset).toBe(20 + page.returned)
+      expect(page.truncated).toBe(true)
+      if (tool === 'read_selection') {
+        expect(page.count).toBe(3000)
+        expect(page.rows).toEqual(rows.slice(20, page.nextOffset))
+        expect(page.lineNumbers).toEqual(lineNumbers.slice(20, page.nextOffset))
+      }
+      const next = await executeTool(tool, { offset: page.nextOffset }, { bridge })
+      expect(JSON.parse(next.text).cues[0].row).toBe(rows[page.nextOffset])
+    },
+  )
+
+  it('reports an oversized cue or ASS export without cutting JSON in half', async () => {
+    const text = 'x'.repeat(21000)
+    const read = async ({ format }: { format?: string }) =>
+      format === 'ass' ? { text } : { cues: [{ text }] }
+    const bridge = { subtitles: { read } } as unknown as AgentBridge
+    const results = await Promise.all(
+      ['json', 'ass'].map((format) => executeTool('read_subtitles', { format }, { bridge })),
+    )
+    for (const result of results) {
+      expect(result.isError).toBe(true)
+      expect(JSON.parse(result.text).error).toBeTruthy()
+    }
   })
 })
 

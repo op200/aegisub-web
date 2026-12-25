@@ -1,6 +1,8 @@
-import { Sparkles } from 'lucide-react'
+import { Plug, Sparkles } from 'lucide-react'
 
+import type { McpStatus } from '../../agent/mcpClient'
 import { MAIN_TOOLBAR } from '../aegisubToolbar'
+import type { AssistantActivityStatus } from '../assistantActivity'
 import { commandTooltip } from '../commands'
 import { tPlain } from '../i18n'
 
@@ -11,6 +13,11 @@ interface ToolbarProps {
   /** AI Agent 侧栏开关（web 专属，不写入 default_toolbar.json / COMMAND_REGISTRY） */
   agentOpen?: boolean
   onToggleAgent?: () => void
+  mcpOpen?: boolean
+  mcpStatus?: McpStatus
+  mcpActivityStatus?: AssistantActivityStatus
+  onToggleMcp?: () => void
+  agentActivityStatus?: AssistantActivityStatus
 }
 
 export function Toolbar({
@@ -19,7 +26,40 @@ export function Toolbar({
   isCommandChecked,
   agentOpen = false,
   onToggleAgent,
+  mcpOpen = false,
+  mcpStatus = 'disconnected',
+  mcpActivityStatus = 'idle',
+  onToggleMcp,
+  agentActivityStatus = 'idle',
 }: ToolbarProps) {
+  const agentStatusText =
+    agentActivityStatus === 'running'
+      ? tPlain('Running…')
+      : agentActivityStatus === 'completed'
+        ? tPlain('Done')
+        : agentActivityStatus === 'error'
+          ? tPlain('Failed')
+          : agentActivityStatus === 'interrupted'
+            ? tPlain('Stopped')
+            : ''
+  const agentTitle = agentStatusText
+    ? `${tPlain('AI Agent')} · ${agentStatusText}`
+    : tPlain('AI Agent')
+  const mcpStatusText =
+    mcpActivityStatus === 'running'
+      ? tPlain('Running…')
+      : mcpActivityStatus === 'completed'
+        ? tPlain('Done')
+        : mcpActivityStatus === 'error'
+          ? tPlain('Failed')
+          : mcpActivityStatus === 'interrupted'
+            ? tPlain('Stopped')
+            : ''
+  const mcpTitle = mcpStatusText
+    ? `${tPlain('MCP relay')} · ${mcpStatusText}`
+    : mcpStatus === 'connected'
+      ? tPlain('MCP connected')
+      : tPlain('MCP relay')
   return (
     <nav className="toolbar" aria-label={tPlain('Main toolbar')}>
       {MAIN_TOOLBAR.map((group, groupIndex) => (
@@ -47,13 +87,28 @@ export function Toolbar({
       ))}
       {onToggleAgent && (
         <div className="toolbar-cluster toolbar-agent-cluster">
+          {onToggleMcp && (
+            <button
+              className={'tool-button mcp-toggle' + (mcpOpen ? ' pressed' : '')}
+              data-status={mcpStatus}
+              data-activity-status={mcpActivityStatus}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={onToggleMcp}
+              aria-pressed={mcpOpen}
+              title={mcpTitle}
+              aria-label={mcpTitle}
+            >
+              <Plug size={16} />
+            </button>
+          )}
           <button
             className={`tool-button agent-toggle${agentOpen ? ' pressed' : ''}`}
+            data-status={agentActivityStatus}
             onMouseDown={(event) => event.preventDefault()}
             onClick={onToggleAgent}
             aria-pressed={agentOpen}
-            title={tPlain('AI Agent')}
-            aria-label={tPlain('AI Agent')}
+            title={agentTitle}
+            aria-label={agentTitle}
           >
             <Sparkles size={16} />
           </button>

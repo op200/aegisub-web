@@ -188,7 +188,7 @@ export class WebCodecsVideoSource {
         probe.demuxer.destroy()
         return {
           source: null,
-          reason: `此浏览器不支持解码 ${config.codec}（Firefox 的 WebCodecs 未开放 HEVC，即使原生 <video> 可播；10bit H.264 多数浏览器也不支持）`,
+          reason: `此浏览器不支持解码 ${config.codec}`,
         }
       }
       const source = new WebCodecsVideoSource(probe, canvas, events, videoStreamIndex)

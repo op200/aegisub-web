@@ -249,6 +249,39 @@ export const WEB_SUPPLEMENT: Record<string, Record<string, string>> = {
     Yes: '是',
     // AI Agent 侧栏与模型管理
     'AI Agent': 'AI Agent',
+    'MCP relay': 'MCP 转发',
+    'MCP connected': 'MCP 已连接',
+    'MCP sidebar resize sash': '调整 MCP 侧栏宽度',
+    'Relay server address': '转发服务器地址',
+    'One-line connection': '一行参数填写',
+    'Paste to connect or enter 127.0.0.1:7801': '粘贴后自动连接，也可手动输入 127.0.0.1:7801',
+    'MCP URL for the external agent': '外部 Agent 的 MCP 地址',
+    'Copy MCP URL': '复制 MCP 地址',
+    'Closing this panel keeps the connection open.': '收起侧栏后仍会保持连接。',
+    'Run this command, then paste the line starting with aegisub-mcp below.':
+      '在终端运行以下命令，将以 aegisub-mcp 开头的整行粘贴到下方。',
+    'Only connect to a trusted relay. External agents can edit subtitles, access files and run JavaScript in this page.':
+      '请仅连接可信的转发服务。外部 Agent 可以编辑字幕、访问文件并在本页面执行 JavaScript。',
+    'Agent tools': 'Agent 工具',
+    Connect: '连接',
+    Disconnect: '断开连接',
+    Connected: '已连接',
+    Disconnected: '未连接',
+    'Connecting…': '连接中…',
+    'Another editor is connected. Disconnect it first.': '其他编辑器已连接，请先断开该连接。',
+    'Pairing failed. Paste the line from the running relay again.':
+      '配对失败，请重新粘贴当前转发服务打印的一行参数。',
+    'This page or host is not allowed. Paste the line from the local relay.':
+      '页面来源或主机地址受限，请粘贴本机转发服务打印的一行参数。',
+    'The relay did not respond in time.': '转发服务响应超时。',
+    'Unexpected relay response. Check the address and server version.':
+      '转发服务响应异常，请检查地址与服务版本。',
+    'Connection lost. Check the editor before retrying a change.':
+      '连接已断开，重试修改前请先检查编辑器状态。',
+    'Cannot connect. Check the address and start subtitle-edit-mcp relay.':
+      '无法连接，请检查地址，并确认已启动 subtitle-edit-mcp relay。',
+    'Paste the entire aegisub-mcp line or enter a valid relay address.':
+      '请粘贴以 aegisub-mcp 开头的完整一行，或输入有效的转发服务地址。',
     'Agent sidebar resize sash': '调整 Agent 侧栏宽度',
     'New chat': '新建会话',
     'Chat history': '历史会话',

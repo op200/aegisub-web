@@ -34,6 +34,15 @@ export interface FontFaceRecord {
   data: Blob
 }
 
+export const FONT_EXTENSIONS: readonly string[] = [
+  '.ttf',
+  '.otf',
+  '.ttc',
+  '.woff',
+  '.woff2',
+  '.fon',
+]
+
 const STORE = 'fonts'
 
 /** 缓存内容版本：导入/清除时递增，供给器据此失效内存索引 */
@@ -154,13 +163,13 @@ function pushName(target: string[], seen: Set<string>, text: string): void {
 
 function parseFaceNameTable(view: DataView, bytes: Uint8Array, base: number): SfntFace | null {
   const numTables = view.getUint16(base + 4)
+  if (base + 12 + numTables * 16 > bytes.length) return null
   let nameOffset = 0
   for (let i = 0; i < numTables; i += 1) {
     const record = base + 12 + i * 16
-    if (tag4(bytes, record) === 'name') {
-      nameOffset = view.getUint32(record + 8)
-      break
-    }
+    const offset = view.getUint32(record + 8)
+    if (offset + view.getUint32(record + 12) > bytes.length) return null
+    if (tag4(bytes, record) === 'name') nameOffset = offset
   }
   if (!nameOffset) return null
   const count = view.getUint16(nameOffset + 2)
@@ -211,6 +220,7 @@ export function parseSfntFaces(bytes: Uint8Array): SfntFace[] | null {
   let offsets: number[]
   if (tag === 'ttcf') {
     const numFonts = view.getUint32(8)
+    if (numFonts > (bytes.length - 12) / 4) return null
     offsets = []
     for (let i = 0; i < numFonts; i += 1) offsets.push(view.getUint32(12 + i * 4))
   } else if (tag === 'wOFF' || tag === 'wOF2') {
@@ -268,87 +278,109 @@ function faceKey(record: FontFaceRecord): string {
   return (record.postscriptNames[0] ?? record.fileName).toLowerCase()
 }
 
-/** 导入字体文件（拖入 / 手动选择），返回新注册（含元数据升级）的 face 数 */
-export async function importFontFiles(files: File[]): Promise<number> {
-  if (!files.length) return 0
-  const database = await openMainDatabase()
-  const existing = await new Promise<Map<string, { size: number; signature: string }>>(
-    (resolve, reject) => {
-      const result = new Map<string, { size: number; signature: string }>()
-      const request = database.transaction(STORE).objectStore(STORE).openCursor()
-      request.onsuccess = () => {
-        const cursor = request.result
-        if (cursor) {
-          const face = normalizeFaceRecord(cursor.value as FontFaceRecord)
-          result.set(cursor.key as string, { size: face.size, signature: nameSignature(face) })
-          cursor.continue()
-        } else resolve(result)
-      }
-      request.onerror = () => reject(request.error)
-    },
-  )
+/** WOFF 和 FON 不走 sfnt 名字表解析，不能把任意文件当成可用字体。 */
+function hasFontHeader(bytes: Uint8Array, extension: string): boolean {
+  if (bytes.length < 12) return false
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const tag = tag4(bytes, 0)
+  if (extension === '.woff' || extension === '.woff2') {
+    if (bytes.length < 48 || view.getUint32(8) !== bytes.length) return false
+    const count = view.getUint16(12)
+    if (!count) return false
+    if (extension === '.woff') return tag === 'wOFF' && 44 + count * 20 < bytes.length
+    const compressedSize = view.getUint32(20)
+    return tag === 'wOF2' && compressedSize > 0 && 48 + count * 2 + compressedSize <= bytes.length
+  }
+  if (extension === '.fon') {
+    if (!tag.startsWith('MZ') || bytes.length < 64) return false
+    const offset = view.getUint32(60, true)
+    return offset + 2 <= bytes.length && view.getUint16(offset) === 0x4e45 // NE
+  }
+  if (extension === '.ttc') return tag === 'ttcf'
+  if (extension !== '.ttf' && extension !== '.otf') return false
+  return ['\x00\x01\x00\x00', 'true', 'OTTO', 'typ1'].includes(tag)
+}
 
-  // 事务外先完成文件读取与名字表解析（executor 里不能 await）
+/** 和拖放共用名字解析及去重。VFS 导入时检查字体文件头和 sfnt 名称。 */
+export async function importFontFiles(files: File[], { validate = false } = {}) {
+  // 读取文件和解析名字必须在事务外完成。
   const parsedBatches: FontFaceRecord[][] = []
+  const families = new Set<string>()
   for (const file of files) {
     const baseName = file.name.replace(/\.[^.]+$/, '')
-    const faces: FontFaceRecord[] = []
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer()) // oxlint-disable-line eslint/no-await-in-loop
-      for (const face of parseSfntFaces(bytes) ?? []) {
-        faces.push({
-          families: face.families,
-          fullNames: face.fullNames,
-          postscriptNames: face.postscriptNames,
-          style: face.style,
-          fileName: file.name,
-          size: file.size,
-          addedAt: Date.now(),
-          data: file,
-        })
-      }
-    } catch {
-      // 读取失败按无元数据处理
+    const extension = file.name.slice(baseName.length).toLowerCase()
+    const bytes = new Uint8Array(await file.arrayBuffer()) // oxlint-disable-line eslint/no-await-in-loop
+    if (validate && !hasFontHeader(bytes, extension)) {
+      throw new Error('无效或不完整的字体文件 ' + file.name)
     }
-    if (!faces.length) {
-      // woff/woff2/fon 等：文件名作匹配提示，交给 libass 读真名
-      faces.push({
+    const metadata = parseSfntFaces(bytes)
+    if (validate && !metadata && !['.woff', '.woff2', '.fon'].includes(extension)) {
+      throw new Error('无法解析字体名称 ' + file.name)
+    }
+    // woff/woff2/fon 用文件名匹配，交给 libass 读取实际字体名。
+    const faces = metadata ?? [
+      {
         families: [baseName],
         fullNames: [baseName],
         postscriptNames: [baseName],
         style: 'Regular',
+      },
+    ]
+    for (const face of faces) for (const family of face.families) families.add(family)
+    parsedBatches.push(
+      faces.map((face) => ({
+        ...face,
         fileName: file.name,
         size: file.size,
         addedAt: Date.now(),
         data: file,
-      })
-    }
-    parsedBatches.push(faces)
+      })),
+    )
   }
+  const added = await storeFontFaces(parsedBatches)
+  return { added, families: [...families] }
+}
 
+async function storeFontFaces(parsedBatches: FontFaceRecord[][]): Promise<number> {
+  if (!parsedBatches.length) return 0
+  const database = await openMainDatabase()
   let added = 0
-  await new Promise<void>((resolve, reject) => {
-    const transaction = database.transaction(STORE, 'readwrite')
-    const store = transaction.objectStore(STORE)
-    for (const faces of parsedBatches) {
-      faces.forEach((face, index) => {
-        const key = faceKey(face)
-        const signature = nameSignature(face)
-        const known = existing.get(key)
-        // 完全相同（同尺寸同名集）跳过
-        if (known && known.size === face.size && known.signature === signature) return
-        // 同键 face 换了尺寸 → 另存 #index 追加；尺寸相同但名字更全（旧版单名
-        // 记录升级为全量名字）→ 原键覆盖
-        const target = known && known.size !== face.size ? `${key}#${index}` : key
-        store.put(face, target)
-        existing.set(target, { size: face.size, signature })
-        added += 1
-      })
-    }
-    transaction.oncomplete = () => resolve()
-    transaction.onerror = () => reject(transaction.error)
-  })
-  database.close()
+  try {
+    // 查重和写入在同一事务中，避免 Agent 与拖放并发时重复计数。
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(STORE, 'readwrite')
+      const store = transaction.objectStore(STORE)
+      transaction.oncomplete = () => resolve()
+      transaction.onabort = () => reject(transaction.error ?? new Error('字体写入失败'))
+      const existing = new Map<string, { size: number; signature: string }>()
+      const request = store.openCursor()
+      request.onsuccess = () => {
+        const cursor = request.result
+        if (cursor) {
+          const face = normalizeFaceRecord(cursor.value as FontFaceRecord)
+          existing.set(cursor.key as string, { size: face.size, signature: nameSignature(face) })
+          cursor.continue()
+          return
+        }
+        for (const faces of parsedBatches) {
+          faces.forEach((face, index) => {
+            const key = faceKey(face)
+            const signature = nameSignature(face)
+            const known = existing.get(key)
+            // 同名不同尺寸的字体另存，旧版单名记录则原地升级。
+            const target = known && known.size !== face.size ? key + '#' + index : key
+            const previous = existing.get(target)
+            if (previous?.size === face.size && previous.signature === signature) return
+            store.put(face, target)
+            existing.set(target, { size: face.size, signature })
+            added += 1
+          })
+        }
+      }
+    })
+  } finally {
+    database.close()
+  }
   if (added) invalidateCache()
   return added
 }

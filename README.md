@@ -15,6 +15,7 @@ Aegisub Web 目的在于尽可能在 Web 端实现 Aegisub 功能，同时提供
 与 Aegisub 不同的功能
 
 - AI Agent 功能
+- MCP 转发侧栏，允许外部 Agent 调用当前页面的全部 Agent 工具
 - 拖入字体文件将载入字体至 IndexedDB
 - 内置虚拟文件系统
 - 左下角可切换视频解码: 浏览器原生 / 内置解码

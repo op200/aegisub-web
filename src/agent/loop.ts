@@ -23,12 +23,12 @@ import {
   extractFinalAssistantText,
   resolveSubagentModelId,
   SUBAGENT_ALLOWED_TOOLS,
+  SUBAGENT_BLOCKED_ARGS,
   type SubagentRequest,
   type SubagentRunResult,
 } from './subagent'
 import { executeTool, type ToolExecutionContext } from './tools/executor'
-import { getToolDef, TOOL_DEFS } from './tools/schemas'
-import { validateToolArgs } from './tools/validate'
+import { TOOL_DEFS } from './tools/schemas'
 import {
   DEFAULT_CONTEXT_WINDOW,
   type AgentConfig,
@@ -69,6 +69,8 @@ export interface AgentLoopOptions {
   skipIntro?: boolean
   /** 仅允许列出的工具（子代理只读白名单）；省略允许全部工具 */
   allowedTools?: readonly string[]
+  /** 按工具名禁用顶层参数，同步用于模型工具定义和执行前检查 */
+  blockedToolArgs?: Readonly<Record<string, readonly string[]>>
 }
 
 export interface AgentLoopResult {
@@ -173,12 +175,21 @@ async function streamAssistant(
     }
   }
   const adapter = getAdapter(provider.protocol)
-  const tools: ToolDef[] =
-    model.supportsTools === false
-      ? []
-      : options.allowedTools
-        ? TOOL_DEFS.filter((tool) => options.allowedTools?.includes(tool.name))
-        : TOOL_DEFS
+  let tools: ToolDef[] = model.supportsTools === false ? [] : TOOL_DEFS
+  const { allowedTools, blockedToolArgs } = options
+  if (allowedTools) tools = tools.filter((tool) => allowedTools.includes(tool.name))
+  if (blockedToolArgs) {
+    tools = tools.map((tool) => {
+      const blocked = blockedToolArgs[tool.name]
+      if (!blocked) return tool
+      const properties = { ...(tool.parameters.properties as Record<string, unknown>) }
+      for (const key of blocked) delete properties[key]
+      return {
+        ...tool,
+        parameters: { ...tool.parameters, properties, additionalProperties: false },
+      }
+    })
+  }
   const content: ContentPart[] = []
   const toolByIndex = new Map<number, Extract<ContentPart, { type: 'tool_call' }>>()
   let stopReason = 'stop'
@@ -419,28 +430,11 @@ async function compressMessages(
   return working
 }
 
-export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoopResult> {
-  const maxSteps = options.maxSteps ?? 50
-  const maxImagesPerRound = options.maxImagesPerRound ?? 4
-  const maxAudiosPerRound = options.maxAudiosPerRound ?? 2
-  const maxVideosPerRound = options.maxVideosPerRound ?? 2
-  let working = options.skipIntro
-    ? cloneMessages(options.messages)
-    : ensureIntro(cloneMessages(options.messages))
-  options.onMessages(working)
-  const usage = { inputTokens: 0, outputTokens: 0 }
-  const reportUsage = () => {
-    options.onUsage?.({ ...usage })
-  }
-
-  const initialModel = findModel(options.config, options.modelId)
-  const initialProvider = initialModel
-    ? findProvider(options.config, initialModel.providerId)
-    : null
-  const initialProtocolMedia = getProtocolMediaCapabilities(
-    initialProvider?.protocol ?? 'openai-chat',
-  )
-  const runSubagent = async (
+/** 内置 Agent 与 MCP 的子代理共用相同的模型选择、只读工具范围和上下文。 */
+export function createSubagentRunner(
+  options: Pick<AgentLoopOptions, 'config' | 'modelId' | 'bridge' | 'signal'>,
+) {
+  return async (
     request: SubagentRequest,
     onProgress?: (messages: ChatMessage[]) => void,
   ): Promise<SubagentRunResult> => {
@@ -477,6 +471,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       systemPrompt,
       skipIntro: true,
       allowedTools: SUBAGENT_ALLOWED_TOOLS,
+      blockedToolArgs: SUBAGENT_BLOCKED_ARGS,
     })
     const text = extractFinalAssistantText(result.messages)
     const base = {
@@ -508,11 +503,34 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       ...base,
     }
   }
+}
+
+export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoopResult> {
+  const maxSteps = options.maxSteps ?? 50
+  const maxImagesPerRound = options.maxImagesPerRound ?? 4
+  const maxAudiosPerRound = options.maxAudiosPerRound ?? 2
+  const maxVideosPerRound = options.maxVideosPerRound ?? 2
+  let working = options.skipIntro
+    ? cloneMessages(options.messages)
+    : ensureIntro(cloneMessages(options.messages))
+  options.onMessages(working)
+  const usage = { inputTokens: 0, outputTokens: 0 }
+  const reportUsage = () => {
+    options.onUsage?.({ ...usage })
+  }
+
+  const initialModel = findModel(options.config, options.modelId)
+  const initialProvider = initialModel
+    ? findProvider(options.config, initialModel.providerId)
+    : null
+  const initialProtocolMedia = getProtocolMediaCapabilities(
+    initialProvider?.protocol ?? 'openai-chat',
+  )
   const toolContext: ToolExecutionContext = {
     bridge: options.bridge,
     signal: options.signal,
     runJs: options.runJs,
-    runSubagent,
+    runSubagent: createSubagentRunner(options),
     todoWrite: options.todoWrite,
     askUser: options.askUser,
     supportsVision: initialModel?.supportsVision !== false,
@@ -531,7 +549,6 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     call: Extract<ContentPart, { type: 'tool_call' }>,
     budget: MediaBudget,
   ): Promise<ChatMessage> => {
-    const tool = getToolDef(call.name)
     const toolCallId = call.id || `call_${Date.now()}`
     const makeResult = (
       text: string,
@@ -558,20 +575,15 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
       ],
       createdAt: Date.now(),
     })
-    if (!tool) {
-      return makeResult(`Error: 未知工具 "${call.name}"`, true)
-    }
-    if (options.allowedTools && !options.allowedTools.includes(tool.name)) {
+    if (options.allowedTools && !options.allowedTools.includes(call.name)) {
       return makeResult(`Error: 工具 "${call.name}" 在当前运行模式中不可用`, true)
     }
     const parsed = parseToolArguments(call.arguments)
     if (!parsed.ok) return makeResult(`Error: ${parsed.error}`, true)
-    const validation = validateToolArgs(tool.parameters, parsed.value)
-    if (!validation.ok) {
-      return makeResult(`Error: 工具参数校验失败:\n${validation.errors.join('\n')}`, true)
-    }
-    if (options.signal.aborted) {
-      return makeResult('工具调用已取消（用户停止）', true)
+    const args = parsed.value
+    if (args && typeof args === 'object') {
+      const blocked = options.blockedToolArgs?.[call.name]?.find((key) => key in args)
+      if (blocked) return makeResult(`Error: 只读子代理不可使用 ${call.name}.${blocked}`, true)
     }
     // 子代理运行期间在主对话里实时展示其内部步骤（仅 UI 占位，完成后由最终结果替换）
     const liveId = `tool-live-${toolCallId}`
@@ -600,7 +612,7 @@ export async function runAgentLoop(options: AgentLoopOptions): Promise<AgentLoop
     }
     const result = await (async () => {
       try {
-        return await executeTool(tool.name, parsed.value, {
+        return await executeTool(call.name, args, {
           ...toolContext,
           onSubagentProgress,
         })

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AgentBridge } from './bridge'
 import { AGENT_INTRO_GUIDE } from './helpDocs'
-import { ensureIntro, pruneOldContent, runAgentLoop } from './loop'
+import { createSubagentRunner, ensureIntro, pruneOldContent, runAgentLoop } from './loop'
 import { buildEnvironmentSummary } from './prompts'
 import type { AgentConfig, ChatMessage } from './types'
 
@@ -159,6 +159,7 @@ function stubBridge(overrides: Partial<AgentBridge['subtitles']> = {}): AgentBri
     },
     commands: { list: async () => ({ count: 0, commands: {} }), run: async () => ({ ok: true }) },
     vfs: {} as AgentBridge['vfs'],
+    fonts: { import: async ({ path }) => ({ ok: true, path, added: 1, families: ['Demo'] }) },
     automation: {} as AgentBridge['automation'],
     media: {} as AgentBridge['media'],
     capture: {} as AgentBridge['capture'],
@@ -428,6 +429,77 @@ describe('runAgentLoop', () => {
       expect(toolMessage.content[0].images).toBeUndefined()
     }
     expect(result.usage).toEqual({ inputTokens: 20, outputTokens: 8 })
+  })
+
+  it.each([
+    ['read_media', { kind: 'audio' }, 'saveAudioPath'],
+    ['read_media', { kind: 'video' }, 'saveVideoPath'],
+    ['screenshot', { target: 'video' }, 'savePath'],
+    ['web_request', { url: 'https://mock.example/file' }, 'savePath'],
+  ] as const)('hides and rejects subagent %s save parameters (%j, %s)', async (name, args, key) => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(toolCallStream(name, JSON.stringify({ ...args, [key]: '/out' })))
+      .mockResolvedValueOnce(textStream('Done'))
+    vi.stubGlobal('fetch', fetchMock)
+    const bridge = stubBridge()
+    const save = vi.fn()
+    bridge.media.readAudio = bridge.media.readVideo = bridge.capture.video = bridge.vfs.write = save
+    const run = createSubagentRunner({
+      config,
+      modelId: 'm1',
+      bridge,
+      signal: new AbortController().signal,
+    })
+    const result = await run({ task: 'review' })
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body) as {
+      tools: { function: { name: string; parameters: { properties: object } } }[]
+    }
+    const params = body.tools.find((tool) => tool.function.name === name)?.function.parameters
+    expect(params).toMatchObject({ additionalProperties: false })
+    expect(params?.properties).not.toHaveProperty(key)
+    expect(result.messages?.find((message) => message.role === 'tool')?.content[0]).toMatchObject({
+      isError: true,
+      content: expect.stringContaining(name + '.' + key),
+    })
+    expect(save).not.toHaveBeenCalled()
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('keeps subagent network payloads intact and allows the parent to save files', async () => {
+    const url = 'https://mock.example/file'
+    const body = { savePath: 'payload data' }
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(toolCallStream('subagent', '{"task":"review"}'))
+      .mockResolvedValueOnce(
+        toolCallStream('web_request', JSON.stringify({ url, method: 'POST', body })),
+      )
+      .mockResolvedValueOnce(new Response('ok'))
+      .mockResolvedValueOnce(textStream('Done'))
+      .mockResolvedValueOnce(
+        toolCallStream('web_request', JSON.stringify({ url, savePath: '/out' })),
+      )
+      .mockResolvedValueOnce(new Response('ok'))
+      .mockResolvedValueOnce(textStream('Saved'))
+    vi.stubGlobal('fetch', fetchMock)
+    const bridge = stubBridge()
+    bridge.vfs.write = vi.fn(async () => ({ ok: true }))
+    const result = await runAgentLoop({
+      messages: [{ role: 'user', content: [{ type: 'text', text: 'review and save' }] }],
+      config,
+      modelId: 'm1',
+      bridge,
+      signal: new AbortController().signal,
+      onMessages: () => undefined,
+    })
+    expect(result.stopReason).toBe('completed')
+    expect(fetchMock).toHaveBeenCalledWith(
+      url,
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(body) }),
+    )
+    expect(fetchMock.mock.calls[4][1].body).toContain('"saveAudioPath"')
+    expect(bridge.vfs.write).toHaveBeenCalledExactlyOnceWith({ path: '/out', base64: 'b2s=' })
   })
 
   it('runs subagent audio transcription with Responses tool-result media', async () => {

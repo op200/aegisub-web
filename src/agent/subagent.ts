@@ -19,6 +19,13 @@ export const SUBAGENT_ALLOWED_TOOLS = [
   'web_request',
 ] as const
 
+/** 这些工具读数据时也可选择写入 VFS。仅在子代理中禁用保存参数。 */
+export const SUBAGENT_BLOCKED_ARGS = {
+  read_media: ['saveAudioPath', 'saveVideoPath'],
+  screenshot: ['savePath'],
+  web_request: ['savePath'],
+} as const
+
 export interface SubagentRequest {
   /** 给子代理的完整任务说明（目标、时间范围/行号、期望输出） */
   task: string

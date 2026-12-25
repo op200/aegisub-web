@@ -30,7 +30,7 @@ function sseToolCall(name: string, args: unknown): string {
 }
 
 interface MockState {
-  queue: string[]
+  queue: Array<string | { status: number; body: string }>
   requests: string[]
 }
 
@@ -46,6 +46,14 @@ async function installMockProvider(page: Page): Promise<MockState> {
     const next = state.queue.shift()
     if (!next) {
       await route.fulfill({ status: 500, contentType: 'text/plain', body: 'mock queue empty' })
+      return
+    }
+    if (typeof next !== 'string') {
+      await route.fulfill({
+        status: next.status,
+        headers: { 'access-control-allow-origin': '*' },
+        body: next.body,
+      })
       return
     }
     await route.fulfill({
@@ -94,6 +102,50 @@ async function sendMessage(page: Page, text: string): Promise<void> {
   await input.fill(text)
   await input.press('Enter')
 }
+
+test('toolbar reports Agent completion, error and interruption', async ({ page }) => {
+  const mock = await installMockProvider(page)
+  await page.goto('/')
+  const agentToggle = page.locator('.agent-toggle')
+  await expect(page.locator('.mcp-toggle + .agent-toggle')).toHaveCount(1)
+  await expect(agentToggle).toHaveAttribute('data-status', 'idle')
+  const iconColor = () =>
+    agentToggle.locator('svg').evaluate((icon) => getComputedStyle(icon).color)
+  const idleColor = await iconColor()
+
+  await openSidebar(page)
+  await configureMockModel(page)
+
+  mock.queue = [sseText('STATUS_OK')]
+  await sendMessage(page, 'Complete this request')
+  await expect(page.locator('.agent-message.assistant').last()).toContainText('STATUS_OK')
+  await expect(agentToggle).toHaveAttribute('data-status', 'completed')
+  const completedColor = await iconColor()
+  expect(completedColor).not.toBe(idleColor)
+
+  await newChat(page)
+  mock.queue = [{ status: 500, body: 'mock provider failed' }]
+  await sendMessage(page, 'Fail this request')
+  await expect(page.locator('.agent-error')).toContainText('mock provider failed')
+  await expect(agentToggle).toHaveAttribute('data-status', 'error')
+  const errorColor = await iconColor()
+  expect(errorColor).not.toBe(completedColor)
+
+  await newChat(page)
+  mock.queue = [sseToolCall('ask_user', { question: 'Wait for an answer' })]
+  await sendMessage(page, 'Ask me a question')
+  await expect(agentToggle).toHaveAttribute('data-status', 'running')
+  const runningColor = await iconColor()
+  expect(runningColor).not.toBe(errorColor)
+  await expect(page.locator('.agent-question-card')).toContainText('Wait for an answer')
+  await page.getByRole('button', { name: 'Stop', exact: true }).click()
+  await expect(agentToggle).toHaveAttribute('data-status', 'interrupted')
+  const interruptedColor = await iconColor()
+  expect(interruptedColor).not.toBe(runningColor)
+  expect(
+    new Set([idleColor, runningColor, completedColor, errorColor, interruptedColor]).size,
+  ).toBe(5)
+})
 
 test('opens the agent sidebar, configures a model, resizes and persists state', async ({
   page,

@@ -3,6 +3,28 @@ import { describe, expect, it, vi } from 'vitest'
 import type { AgentBridge } from './bridge'
 import { runJsInPage } from './jsRunner'
 
+it('rejects new bridge calls when a pending question resumes after cancellation', async () => {
+  const controller = new AbortController()
+  const apply = vi.fn()
+  const ask = vi.fn(
+    () =>
+      new Promise<string>((resolve) => {
+        controller.signal.addEventListener('abort', () => resolve('stopped'), { once: true })
+      }),
+  )
+  const bridge = { user: { ask }, subtitles: { apply } } as unknown as AgentBridge
+  const run = runJsInPage(
+    bridge,
+    'await api.user.ask({ question: "Proceed?" }); await api.subtitles.apply([])',
+    { signal: controller.signal },
+  )
+  expect(ask).toHaveBeenCalledOnce()
+  controller.abort()
+  await expect(run).rejects.toMatchObject({ name: 'AbortError' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(apply).not.toHaveBeenCalled()
+})
+
 describe('runJsInPage network requests', () => {
   it('allows custom JS to send arbitrary fetch requests', async () => {
     const originalFetch = globalThis.fetch

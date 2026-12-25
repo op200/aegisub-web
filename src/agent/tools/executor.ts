@@ -4,6 +4,8 @@ import { sanitizeMediaRange } from '../mediaRange'
 import type { SubagentRequest, SubagentRunResult } from '../subagent'
 import type { AudioPart, ChatMessage, ImagePart, JsRunResult, TodoItem, VideoPart } from '../types'
 import { executeWebRequest } from './requestTool'
+import { getToolDef } from './schemas'
+import { validateToolArgs } from './validate'
 
 export interface ToolExecutionResult {
   text: string
@@ -73,6 +75,59 @@ function truncate(text: string, maxChars: number): string {
   return `${text.slice(0, maxChars)}\n...[truncated, ${text.length - maxChars} more chars]`
 }
 
+// Query producers paginate before serialization. Never cut an object in the middle of a field.
+function queryResult(
+  result: unknown,
+  maxChars: number,
+  tooLong = '结果过长，请缩小范围或减少每页条数',
+): ToolExecutionResult {
+  const text = JSON.stringify(result)
+  if (text.length > maxChars) {
+    return { text: JSON.stringify({ error: tooLong }), isError: true }
+  }
+  return { text, ...(typeof asRecord(result).error === 'string' && { isError: true }) }
+}
+
+// Leave the full selection available to scripts. Tool pages only carry the matching row numbers.
+function subtitlePage(result: Record<string, unknown>, maxChars: number): ToolExecutionResult {
+  const { cues, rows, lineNumbers } = result
+  if (!Array.isArray(cues)) {
+    return queryResult(result, maxChars, '字幕全文过长，请用 format:"json" 分页读取')
+  }
+  const offset = asNumber(result.offset) ?? 0
+  let returned = cues.length
+  for (;;) {
+    const end = offset + returned
+    const page = {
+      ...result,
+      ...(Array.isArray(rows) && { rows: rows.slice(offset, end) }),
+      ...(Array.isArray(lineNumbers) && { lineNumbers: lineNumbers.slice(offset, end) }),
+      ...(returned < cues.length && {
+        cues: cues.slice(0, returned),
+        returned,
+        truncated: true,
+        nextOffset: end,
+      }),
+    }
+    const text = JSON.stringify(page)
+    if (text.length <= maxChars) return { text }
+    if (returned <= 1) {
+      return {
+        isError: true,
+        text: JSON.stringify({ error: '单行结果过长，请用 fields 精简字段' }),
+      }
+    }
+    returned = Math.floor(returned / 2)
+  }
+}
+
+function actionResult(result: unknown, maxChars: number): ToolExecutionResult {
+  return {
+    text: truncate(stringifyResult(result), maxChars),
+    ...(asRecord(result).ok === false && { isError: true }),
+  }
+}
+
 function asRecord(args: unknown): Record<string, unknown> {
   return args && typeof args === 'object' && !Array.isArray(args)
     ? (args as Record<string, unknown>)
@@ -107,9 +162,11 @@ async function executeVfs(bridge: AgentBridge, args: Record<string, unknown>): P
     case 'readText':
       return await bridge.vfs.readText({ path })
     case 'write':
-      return await bridge.vfs.write({ path, base64: asString(args.base64) ?? '' })
+      if (typeof args.base64 !== 'string') throw new Error('args.base64: required')
+      return await bridge.vfs.write({ path, base64: args.base64 })
     case 'writeText':
-      return await bridge.vfs.writeText({ path, content: asString(args.content) ?? '' })
+      if (typeof args.content !== 'string') throw new Error('args.content: required')
+      return await bridge.vfs.writeText({ path, content: args.content })
     case 'delete':
       return await bridge.vfs.delete({ path })
     case 'mkdir':
@@ -274,11 +331,8 @@ async function executeReadMedia(
       const attached = Boolean(audio && supportsAudio && inline !== false)
       if (audio && attached) {
         audios.push(audio)
-        notes.push('音频片段已作为 input_audio 随本次工具结果附带（内存直传，未落盘）。')
       } else if (!supportsAudio) {
-        notes.push(
-          '当前模型未启用音频输入（supportsAudio=false 或协议不支持）：音频数据未附带，仅返回元数据与音量统计；可改用字幕文本/截图，或在模型设置中开启音频能力。',
-        )
+        notes.push('未启用音频输入，仅返回元数据和音量统计。')
       }
       summary.audio = { ...meta, attached }
     } catch (error) {
@@ -296,7 +350,7 @@ async function executeReadMedia(
       const height = asNumber(args.height)
       const fps = asNumber(args.fps)
       const format = asString(args.format) as 'auto' | 'mp4' | 'webm' | undefined
-      const requestedFrames = asNumber(args.frames)
+      const requestedFrames = Math.max(1, Math.min(8, asNumber(args.frames) ?? 4))
       if (supportsVideo && videoTransport === 'direct') {
         const result = await bridge.media.readVideo({
           ...range,
@@ -307,21 +361,20 @@ async function executeReadMedia(
           maxDurationMs,
           includeVideo: true,
           inline: supportsVideo && inline !== false,
-          frames: 0,
+          frames: requestedFrames,
           savePath: asString(args.saveVideoPath),
         })
         const { video, frames, summary: _summary, ...meta } = result
         if (video && inline !== false) {
           videos.push(video)
-          notes.push('视频片段已作为 video_url 随本次工具结果附带（内存直传，未落盘）。')
           summary.video = { ...meta, attached: true }
         } else if (frames?.length) {
-          const picked = frames.slice(0, 4)
+          const picked = frames.slice(0, requestedFrames)
           if (supportsVision && inline !== false) {
             images.push(...picked)
             notes.push(`视频录制不可用，已降级为 ${picked.length} 张采样帧图片附带。`)
           } else {
-            notes.push('视频录制不可用，且当前模型未启用视觉，仅返回元数据。')
+            notes.push('视频降级为采样帧，未附图。')
           }
           summary.video = {
             ...meta,
@@ -333,7 +386,7 @@ async function executeReadMedia(
           summary.video = { ...meta, attached: false }
         }
       } else if (supportsVideo && videoTransport === 'frames') {
-        const frameCount = Math.max(1, Math.min(8, Math.round(requestedFrames ?? 4)))
+        const frameCount = requestedFrames
         const result = await bridge.media.readVideo({
           ...range,
           width,
@@ -351,7 +404,7 @@ async function executeReadMedia(
         if (picked.length && supportsVision && inline !== false) {
           images.push(...picked)
           notes.push(
-            `当前协议（OpenAI Responses，如 GPT-6.3 Astra）的视频读取通过 video_read 工具完成；本项目以等价的 ${picked.length} 张采样帧图片${supportsAudio && kind === 'both' ? ' + 音频片段' : ''}传递该时间范围。`,
+            `视频已转为 ${picked.length} 张采样帧图片${supportsAudio && kind === 'both' ? ' + 音频片段' : ''}。`,
           )
           summary.video = {
             ...meta,
@@ -368,10 +421,7 @@ async function executeReadMedia(
           summary.video = { ...meta, attached: false, mode: 'frames', framesAttached: 0 }
         }
       } else {
-        const frameCount =
-          supportsVision && inline !== false
-            ? Math.max(1, Math.min(8, Math.round(requestedFrames ?? 4)))
-            : 0
+        const frameCount = supportsVision && inline !== false ? requestedFrames : 0
         const result = await bridge.media.readVideo({
           ...range,
           width,
@@ -389,12 +439,10 @@ async function executeReadMedia(
         if (picked.length) {
           images.push(...picked)
           notes.push(
-            `当前模型未启用视频输入（supportsVideo=false 或协议不支持）：视频未直传，已降级为 ${picked.length} 张采样帧图片${supportsAudio && kind === 'both' ? ' + 音频片段' : ''}；如需直接读取视频请在模型设置中开启视频能力。`,
+            `未启用视频输入，已转为 ${picked.length} 张采样帧图片${supportsAudio && kind === 'both' ? ' + 音频片段' : ''}。`,
           )
         } else {
-          notes.push(
-            '当前模型未启用视频/视觉输入：仅返回视频元数据与时间范围，未附带画面；可改用截图或启用模型视觉/视频能力。',
-          )
+          notes.push('未启用视频/视觉输入或 inline=false，仅返回元数据。')
         }
         summary.video = {
           ...meta,
@@ -467,6 +515,13 @@ export async function executeTool(
   rawArgs: unknown,
   context: ToolExecutionContext,
 ): Promise<ToolExecutionResult> {
+  const tool = getToolDef(name)
+  if (!tool) return { text: `Error: 未知工具 "${name}"`, isError: true }
+  const validation = validateToolArgs(tool.parameters, rawArgs)
+  if (!validation.ok) {
+    return { text: `Error: 工具参数校验失败:\n${validation.errors.join('\n')}`, isError: true }
+  }
+  if (context.signal?.aborted) return { text: '工具调用已取消（用户停止）', isError: true }
   const { bridge } = context
   const args = asRecord(rawArgs)
   const maxChars = context.maxResultChars ?? DEFAULT_MAX_RESULT_CHARS
@@ -475,39 +530,13 @@ export async function executeTool(
       case 'read_app_state':
         return { text: truncate(stringifyResult(await bridge.state.getState()), maxChars) }
       case 'read_subtitles':
-        return {
-          text: truncate(
-            stringifyResult(
-              await bridge.subtitles.read({
-                range: asRecord(args.range) as { from?: number; to?: number },
-                filter: asRecord(args.filter) as {
-                  style?: string
-                  actor?: string
-                  textContains?: string
-                  comment?: boolean
-                },
-                fields: asStringArray(args.fields),
-                limit: asNumber(args.limit),
-                offset: asNumber(args.offset),
-                format: asString(args.format) as 'json' | 'ass' | undefined,
-              }),
-            ),
-            maxChars,
-          ),
-        }
       case 'read_selection':
-        return {
-          text: truncate(
-            stringifyResult(
-              await bridge.subtitles.getSelection({
-                fields: asStringArray(args.fields),
-                limit: asNumber(args.limit),
-                offset: asNumber(args.offset),
-              }),
-            ),
-            maxChars,
-          ),
-        }
+        return subtitlePage(
+          name === 'read_selection'
+            ? await bridge.subtitles.getSelection(args)
+            : await bridge.subtitles.read(args),
+          maxChars,
+        )
       case 'edit_subtitles': {
         const commands = Array.isArray(args.commands) ? args.commands : []
         return {
@@ -525,23 +554,28 @@ export async function executeTool(
       case 'select_lines':
         return { text: truncate(stringifyResult(await executeSelectLines(bridge, args)), maxChars) }
       case 'list_commands':
-        return {
-          text: truncate(
-            stringifyResult(await bridge.commands.list({ query: asString(args.query) })),
-            maxChars,
-          ),
-        }
+        return queryResult(
+          await bridge.commands.list({
+            query: asString(args.query),
+            offset: asNumber(args.offset),
+            limit: asNumber(args.limit),
+          }),
+          maxChars,
+        )
       case 'run_command':
-        return {
-          text: truncate(
-            stringifyResult(await bridge.commands.run({ id: asString(args.id) ?? '' })),
-            maxChars,
-          ),
-        }
+        return queryResult(
+          await bridge.commands.run({ id: asString(args.id) ?? '' }),
+          maxChars,
+          '命令响应过长，请先核对执行状态，避免重复执行',
+        )
       case 'vfs':
         return { text: truncate(stringifyResult(await executeVfs(bridge, args)), maxChars) }
+      case 'fonts': {
+        const result = await bridge.fonts.import({ path: asString(args.path) ?? '' })
+        return { text: truncate(stringifyResult(result), maxChars) }
+      }
       case 'lua':
-        return { text: truncate(stringifyResult(await executeLua(bridge, args)), maxChars) }
+        return actionResult(await executeLua(bridge, args), maxChars)
       case 'options': {
         const action = asString(args.action)
         if (action === 'get') {
@@ -624,8 +658,9 @@ export async function executeTool(
             prefix: asString(args.prefix) ?? asString(args.path),
             query: asString(args.query),
             limit: asNumber(args.limit),
+            offset: asNumber(args.offset),
           })
-          return { text: truncate(stringifyResult(result), maxChars) }
+          return queryResult(result, maxChars)
         }
         if (action === 'search') {
           const result = await bridge.source.search({
@@ -635,8 +670,9 @@ export async function executeTool(
             regex: asBoolean(args.regex),
             caseSensitive: asBoolean(args.caseSensitive),
             maxResults: asNumber(args.maxResults),
+            offset: asNumber(args.offset),
           })
-          return { text: truncate(stringifyResult(result), maxChars) }
+          return queryResult(result, maxChars)
         }
         if (action === 'read') {
           const result = await bridge.source.read({
@@ -645,7 +681,7 @@ export async function executeTool(
             endLine: asNumber(args.endLine),
             maxLines: asNumber(args.maxLines),
           })
-          return { text: truncate(stringifyResult(result), maxChars) }
+          return queryResult(result, maxChars)
         }
         throw new Error(`Unknown read_source action: ${action}`)
       }
@@ -686,17 +722,15 @@ export async function executeTool(
         }
       }
       case 'help':
-        return {
-          text: truncate(
-            stringifyResult(
-              bridge.help.get({
-                topic: asString(args.topic),
-                search: asString(args.search),
-              }),
-            ),
-            maxChars,
-          ),
-        }
+        return queryResult(
+          bridge.help.get({
+            topic: asString(args.topic),
+            search: asString(args.search),
+            offset: asNumber(args.offset),
+            limit: asNumber(args.limit),
+          }),
+          maxChars,
+        )
       case 'ui_snapshot':
         return {
           text: truncate(
@@ -718,11 +752,9 @@ export async function executeTool(
             gone: asBoolean(args.gone),
             timeoutMs: asNumber(args.timeoutMs),
           })
-          return { text: truncate(stringifyResult(result), maxChars) }
+          return actionResult(result, maxChars)
         }
-        return {
-          text: truncate(stringifyResult(await bridge.ui.act(args)), maxChars),
-        }
+        return actionResult(await bridge.ui.act(args), maxChars)
       }
       case 'todo_write': {
         const items = (Array.isArray(args.items) ? args.items : []) as TodoItem[]
@@ -762,7 +794,6 @@ function formatCaptureResult(
       )
     } else {
       images.push(image)
-      textParts.push('截图图片已随本次工具结果附带（内存直传，未落盘）。')
     }
   }
   return {

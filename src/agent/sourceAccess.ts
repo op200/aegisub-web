@@ -13,6 +13,8 @@ for (const [key, loader] of Object.entries(SOURCE_MODULES)) {
 loaders.set('src/agent/sourceGlob.ts', async () => sourceGlobRaw)
 
 const fileCache = new Map<string, string>()
+// 先按 JSON 转义后的长度分页，给行号、计数、游标等元数据预留空间。
+const PAGE_CHARS = 19_500
 
 export function normalizeSourcePath(path: string): string {
   return path
@@ -26,13 +28,14 @@ function allSourcePaths(): string[] {
 }
 
 function globToRegExp(glob: string): RegExp {
-  const marker = '@@DOUBLE_STAR@@'
   const escaped = normalizeSourcePath(glob)
     .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*\*/g, marker)
-    .replace(/\*/g, '[^/]*')
-    .replace(/\?/g, '[^/]')
-    .replaceAll(marker, '.*')
+    .replace(/\*\*\/|\*\*|\*|\?/g, (token, offset: number, path: string) => {
+      // A whole **/ segment also matches files in the current directory.
+      if (token === '**/') return offset === 0 || path[offset - 1] === '/' ? '(?:[^/]+/)*' : '.*/'
+      if (token === '**') return '.*'
+      return token === '*' ? '[^/]*' : '[^/]'
+    })
   return new RegExp(`^${escaped}$`)
 }
 
@@ -40,24 +43,36 @@ export interface SourceListParams {
   prefix?: string
   query?: string
   limit?: number
+  offset?: number
 }
 
 export function listSource(params: SourceListParams = {}): Record<string, unknown> {
   const prefix = params.prefix ? normalizeSourcePath(params.prefix) : ''
   const query = params.query?.trim().toLowerCase() ?? ''
-  const limit = Math.max(1, Math.min(1000, params.limit ?? 300))
+  const limit = Math.max(1, Math.min(1000, Math.floor(params.limit ?? 300)))
+  const offset = Math.max(0, Math.floor(params.offset ?? 0))
   const paths = allSourcePaths()
   const filtered = paths.filter((path) => {
     if (prefix && !path.startsWith(prefix)) return false
     if (query && !path.toLowerCase().includes(query)) return false
     return true
   })
+  const files: string[] = []
+  let remaining = PAGE_CHARS
+  for (const path of filtered.slice(offset, offset + limit)) {
+    remaining -= JSON.stringify(path).length + 1
+    if (remaining < 0) break
+    files.push(path)
+  }
+  const truncated = offset + files.length < filtered.length
   return {
     root: 'aegisub-web',
     total: paths.length,
-    returned: Math.min(filtered.length, limit),
-    truncated: filtered.length > limit,
-    files: filtered.slice(0, limit),
+    offset,
+    returned: files.length,
+    truncated,
+    nextOffset: truncated ? offset + files.length : null,
+    files,
   }
 }
 
@@ -68,6 +83,7 @@ export interface SourceSearchParams {
   regex?: boolean
   caseSensitive?: boolean
   maxResults?: number
+  offset?: number
 }
 
 export async function searchSource(params: SourceSearchParams): Promise<Record<string, unknown>> {
@@ -76,7 +92,10 @@ export async function searchSource(params: SourceSearchParams): Promise<Record<s
   const pathPrefix = params.path ? normalizeSourcePath(params.path) : ''
   const globRegExp = params.glob ? globToRegExp(params.glob) : null
   const caseSensitive = params.caseSensitive === true
-  const maxResults = Math.max(1, Math.min(200, params.maxResults ?? 40))
+  const maxResults = Math.max(1, Math.min(200, Math.floor(params.maxResults ?? 40)))
+  const offset = Math.max(0, Math.floor(params.offset ?? 0))
+  let remaining = PAGE_CHARS - JSON.stringify(query).length
+  if (remaining <= 0) throw new Error('source.search 查询过长，请缩短 query')
   let matcher: (line: string) => boolean
   if (params.regex) {
     let regExp: RegExp
@@ -99,6 +118,7 @@ export async function searchSource(params: SourceSearchParams): Promise<Record<s
     return true
   })
   const matches: Array<{ path: string; line: number; text: string }> = []
+  let skipped = 0
   let filesSearched = 0
   let truncated = false
   for (const path of candidates) {
@@ -109,23 +129,32 @@ export async function searchSource(params: SourceSearchParams): Promise<Record<s
     for (let index = 0; index < lines.length; index += 1) {
       const line = lines[index]
       if (!matcher(line)) continue
-      if (matches.length >= maxResults) {
-        truncated = true
-        break
+      if (skipped < offset) {
+        skipped += 1
+        continue
       }
-      matches.push({
+      const match = {
         path,
         line: index + 1,
         text: line.length > 320 ? `${line.slice(0, 320)}…` : line,
-      })
+      }
+      remaining -= JSON.stringify(match).length + 1
+      if (matches.length >= maxResults || remaining < 0) {
+        if (!matches.length) throw new Error('source.search 查询过长，请缩短 query')
+        truncated = true
+        break
+      }
+      matches.push(match)
     }
     if (truncated) break
   }
   return {
     query,
     filesSearched,
+    offset,
     matchCount: matches.length,
     truncated,
+    nextOffset: truncated ? offset + matches.length : null,
     matches,
   }
 }
@@ -148,15 +177,33 @@ export async function readSource(params: SourceReadParams): Promise<Record<strin
   if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop()
   const totalLines = lines.length
   if (totalLines === 0) {
-    return { path, totalLines: 0, startLine: 0, endLine: 0, content: '', truncated: false }
+    return {
+      path,
+      totalLines: 0,
+      startLine: 0,
+      endLine: 0,
+      content: '',
+      truncated: false,
+      nextLine: null,
+    }
   }
-  const maxLines = Math.max(1, Math.min(2000, params.maxLines ?? 400))
+  const maxLines = Math.max(1, Math.min(2000, Math.floor(params.maxLines ?? 400)))
   const startLine = Math.max(1, Math.min(totalLines, Math.floor(params.startLine ?? 1)))
   const requestedEnd =
     params.endLine !== undefined
       ? Math.floor(params.endLine)
       : Math.min(totalLines, startLine + maxLines - 1)
-  const endLine = Math.max(startLine, Math.min(totalLines, requestedEnd, startLine + maxLines - 1))
+  const last = Math.max(startLine, Math.min(totalLines, requestedEnd, startLine + maxLines - 1))
+  let endLine = startLine - 1
+  let remaining = PAGE_CHARS - JSON.stringify(path).length
+  while (endLine < last) {
+    // 每行 JSON 引号的两个字符恰好抵消行间的转义换行符。
+    remaining -= JSON.stringify(lines[endLine]).length
+    if (remaining < 0) break
+    endLine += 1
+  }
+  if (endLine < startLine)
+    throw new Error(`source.read 第 ${startLine} 行过长，无法在一页中完整返回`)
   return {
     path,
     totalLines,
@@ -164,9 +211,7 @@ export async function readSource(params: SourceReadParams): Promise<Record<strin
     endLine,
     content: lines.slice(startLine - 1, endLine).join('\n'),
     truncated: endLine < totalLines,
-    ...(endLine < totalLines
-      ? { hint: `还有 ${totalLines - endLine} 行，可传 startLine:${endLine + 1} 继续读取` }
-      : {}),
+    nextLine: endLine < totalLines ? endLine + 1 : null,
   }
 }
 

@@ -4313,7 +4313,8 @@ dialog.fm-prompt:not([open]) {
 .agent-backdrop {
   display: none;
 }
-.agent-sidebar {
+.agent-sidebar,
+.mcp-sidebar {
   position: relative;
   flex: 0 0 var(--agent-width, 420px);
   width: var(--agent-width, 420px);
@@ -4327,7 +4328,8 @@ dialog.fm-prompt:not([open]) {
   color: var(--text);
   font-size: 12px;
 }
-.agent-sidebar:focus {
+.agent-sidebar:focus,
+.mcp-sidebar:focus {
   outline: none;
 }
 .agent-sidebar.closed {
@@ -4353,6 +4355,141 @@ dialog.fm-prompt:not([open]) {
   white-space: nowrap;
   color: var(--text);
   font-size: 12px;
+}
+.mcp-toggle {
+  position: relative;
+}
+.agent-toggle[data-status='running'],
+.mcp-toggle[data-activity-status='running'],
+.mcp-toggle[data-status='connecting'] {
+  color: var(--status-busy);
+}
+.agent-toggle[data-status='completed'],
+.mcp-toggle[data-activity-status='completed'],
+.mcp-toggle[data-status='connected']:not([data-activity-status='error']):not(
+    [data-activity-status='interrupted']
+  ):not([data-activity-status='running']) {
+  color: var(--green);
+}
+.agent-toggle[data-status='error'],
+.mcp-toggle[data-activity-status='error'] {
+  color: var(--red);
+}
+.agent-toggle[data-status='interrupted'],
+.mcp-toggle[data-activity-status='interrupted'] {
+  color: var(--blue);
+}
+.mcp-state,
+.mcp-actions,
+.mcp-endpoint > div,
+.mcp-connect,
+.mcp-trust {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.mcp-state,
+.mcp-actions span,
+.mcp-setup,
+.mcp-call {
+  color: var(--text-secondary);
+}
+.mcp-state {
+  margin-right: 6px;
+  font-size: 11px;
+}
+.mcp-toggle:not([data-status='disconnected'])::after,
+.mcp-state::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-disabled);
+}
+.mcp-toggle::after {
+  position: absolute;
+  bottom: 1px;
+  right: 1px;
+  box-shadow: 0 0 0 1px var(--surface);
+}
+.mcp-toggle[data-status='connected']::after,
+.mcp-state[data-status='connected']::before {
+  background: var(--green);
+}
+.mcp-toggle[data-status='connecting']::after,
+.mcp-state[data-status='connecting']::before {
+  background: var(--status-busy);
+}
+.mcp-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: auto;
+  padding: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.mcp-body > * {
+  flex: none;
+}
+.mcp-body .agent-error,
+.mcp-body .agent-question-card,
+.mcp-trust {
+  margin: 0;
+}
+.mcp-actions {
+  gap: 10px;
+  margin-top: 2px;
+}
+.mcp-connect {
+  flex: none;
+  justify-content: center;
+}
+.mcp-endpoint,
+.mcp-tools {
+  border-top: 1px solid var(--border-light);
+  padding-top: 10px;
+}
+.mcp-endpoint > div,
+.mcp-setup code {
+  margin-top: 4px;
+  padding: 4px 7px;
+  background: var(--control-sunken);
+  border: 1px solid var(--border-light);
+  border-radius: 3px;
+}
+.mcp-endpoint > div {
+  justify-content: space-between;
+  padding-right: 3px;
+}
+.mcp-body code {
+  user-select: text;
+  font:
+    12px/1.5 ui-monospace,
+    Consolas,
+    monospace;
+  color: var(--text);
+}
+.mcp-setup code {
+  display: block;
+}
+.mcp-trust {
+  align-items: flex-start;
+  color: var(--warning);
+}
+.mcp-trust svg {
+  flex: none;
+  margin-top: 2px;
+}
+.mcp-tools summary {
+  cursor: pointer;
+}
+.mcp-tools ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  list-style: none;
+  padding: 0 0 0 12px;
 }
 .agent-model-select,
 .agent-reasoning-select {
@@ -4872,7 +5009,8 @@ dialog.fm-prompt:not([open]) {
   color: var(--text-secondary);
   font-size: 11px;
 }
-.agent-sidebar .spin {
+.agent-sidebar .spin,
+.mcp-sidebar .spin {
   animation: agent-spin 1s linear infinite;
 }
 @keyframes agent-spin {
@@ -5478,7 +5616,8 @@ dialog.fm-prompt:not([open]) {
     z-index: 90;
     background: rgba(0, 0, 0, 0.35);
   }
-  .agent-sidebar {
+  .agent-sidebar,
+  .mcp-sidebar {
     position: fixed;
     top: 0;
     right: 0;

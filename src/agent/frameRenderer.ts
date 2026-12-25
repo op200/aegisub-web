@@ -9,6 +9,7 @@ import type { YcbcrColorspace } from '../core/resample'
 import type { SubtitleDocument } from '../core/types'
 import { resolveVideoColorTransform, VideoColorStage } from '../media/videoColor'
 import type { MediaSource } from '../platform/types'
+import { fontCacheVersion } from '../storage/fontStore'
 import { createAssRenderer, type AssRenderer } from '../ui/assRenderer'
 
 export interface FrameRenderRequest {
@@ -209,6 +210,16 @@ function ensureColorStage(): { canvas: HTMLCanvasElement; stage: VideoColorStage
 let subRenderer: AssRenderer | null = null
 let subTrack = ''
 let subRendererFailed: string | null = null
+let renderedFontVersion = fontCacheVersion()
+
+function resetSubtitleRenderer(): void {
+  cache.clear()
+  subRenderer?.destroy()
+  subRenderer = null
+  subTrack = ''
+  subRendererFailed = null
+  renderedFontVersion = fontCacheVersion()
+}
 
 async function ensureSubRenderer(document: SubtitleDocument): Promise<AssRenderer> {
   if (subRendererFailed) throw new Error(subRendererFailed)
@@ -277,6 +288,8 @@ function cacheKey(request: FrameRenderRequest, outW: number, outH: number): stri
 }
 
 async function renderNow(request: FrameRenderRequest): Promise<FrameRenderResult> {
+  // 导入字体不改变字幕修订号，旧的帧和 libass 实例需要一起失效。
+  if (renderedFontVersion !== fontCacheVersion()) resetSubtitleRenderer()
   const media = request.media
   const kind = request.kind
   const dummy = media?.dummy
@@ -374,13 +387,12 @@ async function renderNow(request: FrameRenderRequest): Promise<FrameRenderResult
 
   if (kind !== 'raw') {
     const renderer = await ensureSubRenderer(request.document)
-    await renderer.renderAsync(request.timeMs, destW, destH)
     const subCanvas = document.createElement('canvas')
     subCanvas.width = destW
     subCanvas.height = destH
     const subContext = subCanvas.getContext('2d')
     if (!subContext) throw new Error('无法创建字幕合成画布')
-    renderer.drawInto(subContext, 0, 0, destW, destH)
+    await renderer.captureInto(subContext, request.timeMs)
     context.drawImage(subCanvas, destX, destY, destW, destH)
   }
 
@@ -483,11 +495,7 @@ export function clearFrameRenderCache(): void {
 }
 
 export function disposeFrameRenderer(): void {
-  cache.clear()
-  subRenderer?.destroy()
-  subRenderer = null
-  subTrack = ''
-  subRendererFailed = null
+  resetSubtitleRenderer()
   if (hiddenVideo) {
     hiddenVideo.remove()
     hiddenVideo = null

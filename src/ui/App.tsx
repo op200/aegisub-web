@@ -1,9 +1,18 @@
 import { Captions } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
-import { createPortal } from 'react-dom'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react'
+import { createPortal, flushSync } from 'react-dom'
 
 import { createAppBridge, type AutomationEntry } from '../agent/appBridge'
 import type { AgentBridge } from '../agent/bridge'
+import type { McpStatus } from '../agent/mcpClient'
 import { loadAgentUiState, updateAgentUiState } from '../agent/store'
 import {
   applyLuaPayload,
@@ -116,7 +125,7 @@ import {
   writeLocalAutomationScript,
 } from '../storage/automationStore'
 import { restoreFactoryScripts } from '../storage/factoryScripts'
-import { importFontFiles } from '../storage/fontStore'
+import { FONT_EXTENSIONS, importFontFiles } from '../storage/fontStore'
 import { loadCachedKeyframes, storeCachedKeyframes } from '../storage/keyframeCacheStore'
 import { loadLatestAutosave, saveAutosave, saveSubtitleBackup } from '../storage/projectStore'
 import {
@@ -148,6 +157,7 @@ import {
   vfsDecode,
   writeFile as writeVfsFile,
 } from '../storage/vfs'
+import type { AssistantActivityStatus } from './assistantActivity'
 import { invertLightness } from './color'
 import {
   COMMAND_REGISTRY,
@@ -199,6 +209,7 @@ import { EditPanel } from './components/EditPanel'
 import { FileManagerDialog } from './components/FileManagerDialog'
 import { KanjiTimerDialog } from './components/KanjiTimerDialog'
 import { LogPanel } from './components/LogPanel'
+import { McpSidebar } from './components/McpSidebar'
 import { MenuBar } from './components/MenuBar'
 import { PreferencesDialog } from './components/PreferencesDialog'
 import {
@@ -270,8 +281,6 @@ const DROP_AUDIO_EXTS = [
   '.wav',
   '.wma',
 ]
-/** LoadList 之外的 Web 扩展：字体文件拖入 → IndexedDB 字体缓存 */
-const DROP_FONT_EXTS = ['.ttf', '.otf', '.ttc', '.woff', '.woff2', '.fon']
 /** 查找/替换 In Field 单选标签（dialog_search_replace.cpp：&Text/St&yle/A&ctor/&Effect） */
 const SEARCH_FIELD_LABELS: Record<string, string> = {
   text: 'Text',
@@ -541,12 +550,14 @@ export function App() {
   const bridgeLatestRef = useRef<BridgeLatest | null>(null)
   const anchorRef = useRef<string | null>(null)
   const executeRef = useRef<(id: string) => void>(() => undefined)
-  const [core, setCore] = useState<CoreState | null>(null)
+  const [core, renderCore] = useState<CoreState | null>(null)
   const coreStateRef = useRef<CoreState | null>(null)
-
-  useEffect(() => {
-    coreStateRef.current = core
-  })
+  // 工具可能在下一次 React 提交前立即回读。以 worker 已确认的状态为准，
+  // 避免较早渲染的 effect 用旧文档覆盖刚刚完成的修改（含撤销和重做）。
+  const setCore = useCallback((next: CoreState) => {
+    coreStateRef.current = next
+    renderCore(next)
+  }, [])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [activeId, setActiveId] = useState<string | null>(null)
   // 撤销/重做跳转计数：核心的文本选区快照需在跳转后强制回写编辑框（含光标），
@@ -669,7 +680,16 @@ export function App() {
   const [busy, setBusy] = useState(false)
   const [toolbarVisible, setToolbarVisible] = useState(() => getOptionBool('App/Show Toolbar'))
   // AI Agent 侧栏（开关/宽度走 localStorage，避免首帧闪烁）
-  const [agentOpen, setAgentOpen] = useState(() => loadAgentUiState().open)
+  const [sidebar, setSidebar] = useState<'agent' | 'mcp' | null>(() =>
+    loadAgentUiState().open ? 'agent' : null,
+  )
+  const [mcpStatus, setMcpStatus] = useState<McpStatus>('disconnected')
+  const [mcpActivityStatus, setMcpActivityStatus] = useState<AssistantActivityStatus>('idle')
+  const [agentActivityStatus, setAgentActivityStatus] = useState<AssistantActivityStatus>('idle')
+  const showSidebar = useCallback((next: 'agent' | 'mcp' | null) => {
+    setSidebar(next)
+    updateAgentUiState({ open: next === 'agent' })
+  }, [])
   const [agentWidth, setAgentWidth] = useState(() => loadAgentUiState().width)
   const agentSashDragRef = useRef<{ startX: number; startWidth: number; current: number } | null>(
     null,
@@ -858,6 +878,15 @@ export function App() {
   })
   const previewMountRef = useRef<HTMLDivElement | null>(null)
   const previewCaptureRef = useRef<PreviewCaptureHandle | null>(null)
+  const refreshImportedFonts = useCallback(async () => {
+    try {
+      if (await previewCaptureRef.current?.refreshFonts()) return
+    } catch (cause) {
+      logInfo('fonts', 'Reloading preview after font refresh failed: ' + String(cause))
+    }
+    // 渲染器仍在初始化或无法热加载时，从最新的字体库重建。
+    setLocalFontsEpoch((epoch) => epoch + 1)
+  }, [])
   const previewWindowRef = useRef<Window | null>(null)
   const detachedKeyTargetRef = useRef<HTMLDivElement | null>(null)
   const [aspectOverride, setAspectOverride] = useState<number | null>(null) // video/aspect/*
@@ -1104,7 +1133,7 @@ export function App() {
       cancelled = true
       client.close()
     }
-  }, [])
+  }, [setCore])
 
   // Limits/Undo Levels 下发到文档运行时（WASM 核心由 C++ 侧管理，仅 TS 回退生效）
   useEffect(() => {
@@ -1935,14 +1964,17 @@ export function App() {
     // amend = 修订上一次提交（源码 AssFile::Commit 的 commitId / subs_controller.cpp:OnCommit
     // 的 commit_id 邻接判据）：只有编辑框与视觉工具拖拽这类"同一次交互内的连续提交"才传 true，
     // 命令类提交省略 → 各自成一个撤销点
-    async (commands: CoreCommand[], label: string, amend?: boolean): Promise<CoreState | null> => {
+    async (
+      commands: CoreCommand[],
+      label: string,
+      amend?: boolean,
+      publish = setCore,
+    ): Promise<CoreState | null> => {
       if (!coreRef.current) return null
       setBusy(true)
       try {
         const next = await coreRef.current.apply(commands, label, amend)
-        setCore(next)
-        const agent = bridgeLatestRef.current
-        if (agent) agent.core = next
+        publish(next)
         setDirty(true)
         // label 为源码 msgid（小写），经 tPlain 命中 po 翻译显示
         setStatus(tPlain(label))
@@ -1954,7 +1986,7 @@ export function App() {
         setBusy(false)
       }
     },
-    [setStatus],
+    [setCore, setStatus],
   )
 
   useEffect(() => {
@@ -2169,7 +2201,6 @@ export function App() {
     anchorRef.current = id
     const agent = bridgeLatestRef.current
     if (agent) {
-      agent.core = state
       agent.selectedIds = id ? new Set([id]) : new Set()
       agent.activeId = id
     }
@@ -2572,7 +2603,6 @@ export function App() {
         anchorRef.current = active
         const agent = bridgeLatestRef.current
         if (agent) {
-          agent.core = state
           agent.selectedIds = new Set(nextSelected)
           agent.activeId = active
         }
@@ -2614,7 +2644,6 @@ export function App() {
     setSelectedIds(id ? new Set([id]) : new Set())
     const agent = bridgeLatestRef.current
     if (agent) {
-      agent.core = state
       agent.selectedIds = id ? new Set([id]) : new Set()
       agent.activeId = id
     }
@@ -2688,7 +2717,6 @@ export function App() {
       setSelectedIds(id ? new Set([id]) : new Set())
       const agent = bridgeLatestRef.current
       if (agent) {
-        agent.core = state
         agent.selectedIds = id ? new Set([id]) : new Set()
         agent.activeId = id
       }
@@ -3462,7 +3490,7 @@ export function App() {
     const plain: File[] = []
     for (const file of files) {
       const ext = extension(file)
-      if (DROP_FONT_EXTS.includes(ext)) {
+      if (FONT_EXTENSIONS.includes(ext)) {
         fonts.push(file)
       } else if (ext === '.txt' || ext === '.log') {
         plain.push(file)
@@ -3485,15 +3513,14 @@ export function App() {
 
     if (fonts.length) {
       try {
-        const added = await importFontFiles(fonts)
+        const { added } = await importFontFiles(fonts)
         logInfo('fonts', `Imported ${added} font face(s) from ${fonts.length} dropped file(s)`)
         setStatus(
           added
             ? `Imported ${added} font face${added === 1 ? '' : 's'}`
             : tPlain('Fonts already imported'),
         )
-        // 重建渲染器：供给器重新扫描缓存，新字体经 addFonts 注册进 libass
-        if (added) setLocalFontsEpoch((epoch) => epoch + 1)
+        if (added) await refreshImportedFonts()
       } catch (cause) {
         logError('fonts', `Font import failed: ${cause instanceof Error ? cause.message : cause}`)
       }
@@ -4083,41 +4110,29 @@ export function App() {
     )
   }
 
+  const setSelection = (ids: string[], nextActive: string | null) => {
+    setSelectedIds(new Set(ids))
+    setActiveId(nextActive)
+    anchorRef.current = nextActive
+  }
+
+  const restoreHistory = async (action: 'undo' | 'redo', immediate = false) => {
+    const next = await coreRef.current?.[action]()
+    if (!next) return
+    // 撤销和重做一起恢复文档、选区与光标（subs_controller.cpp:Apply）。
+    const restore = () => {
+      setCore(next)
+      setSelection(next.selected, next.activeId)
+      setHistoryNonce((value) => value + 1)
+    }
+    if (immediate) flushSync(restore)
+    else restore()
+  }
+
   const api: CommandApi = {
     apply,
-    undo: async () => {
-      const next = await coreRef.current?.undo()
-      if (!next) return
-      setCore(next)
-      // 撤销恢复选中/活动行（subs_controller.cpp:Apply → SetSelectionAndActive）
-      setSelectedIds(new Set(next.selected))
-      setActiveId(next.activeId)
-      anchorRef.current = next.activeId
-      const agent = bridgeLatestRef.current
-      if (agent) {
-        agent.core = next
-        agent.selectedIds = new Set(next.selected)
-        agent.activeId = next.activeId
-      }
-      // 文本选区/光标随条目恢复，交由 EditPanel 按 nonce 应用
-      setHistoryNonce((value) => value + 1)
-    },
-    redo: async () => {
-      const next = await coreRef.current?.redo()
-      if (!next) return
-      setCore(next)
-      // 重做同样恢复选中/活动行（源码 Redo 与 Apply 走同一恢复路径）
-      setSelectedIds(new Set(next.selected))
-      setActiveId(next.activeId)
-      anchorRef.current = next.activeId
-      const agent = bridgeLatestRef.current
-      if (agent) {
-        agent.core = next
-        agent.selectedIds = new Set(next.selected)
-        agent.activeId = next.activeId
-      }
-      setHistoryNonce((value) => value + 1)
-    },
+    undo: () => restoreHistory('undo'),
+    redo: () => restoreHistory('redo'),
     openSubtitles,
     openSubtitlesFromVideo: () => openSubtitlesFromVideo(),
     openPasteOver: (lines, targetIds) => {
@@ -4173,11 +4188,7 @@ export function App() {
     sendAudioAction,
     moveSelection,
     moveSelectionOrCreate: (resetDefault) => void moveSelectionOrCreate(resetDefault),
-    selectLines: (ids) => {
-      setActiveId(ids[0] ?? null)
-      setSelectedIds(new Set(ids))
-      anchorRef.current = ids[0] ?? null
-    },
+    selectLines: (ids) => setSelection(ids, ids[0] ?? null),
     // 有意偏差：源码每次构造对话框都以 MRU 首项重置 Find；web 打开时不重置（保留上次输入），
     // 仅在 App 初始化时取一次 mru.Find[0]
     openFind: (mode) => setFindMode(mode),
@@ -4265,11 +4276,10 @@ export function App() {
     }
   }
 
-  const executeCommand = (id: string) => {
+  const executeCommand = (id: string, commandApi = api) => {
     // Automation 宏命令（automation/lua/<脚本>/<宏名>）
     if (id.startsWith('automation/lua/')) {
-      void runAutomationMacroById(id)
-      return
+      return runAutomationMacroById(id)
     }
     const ctx = commandContext()
     const def = COMMAND_REGISTRY[id]
@@ -4278,7 +4288,7 @@ export function App() {
       return
     }
     if (def.enabled && !def.enabled(ctx)) return
-    void def.run(ctx, api)
+    return def.run(ctx, commandApi)
   }
   // 键盘事件处理器经 ref 读取最新命令实现（渲染后同步）
   useEffect(() => {
@@ -4301,10 +4311,49 @@ export function App() {
     return Boolean(ctx && def?.checked?.(ctx))
   }
 
+  // 同一脚本下一步可能立即查询命令或操作选区。让文档、选区和命令上下文在返回前一起生效。
+  const applyAgentEdit = (commands: CoreCommand[], label: string) =>
+    apply(commands, label, false, (next) => {
+      flushSync(() => {
+        setCore(next)
+        const current = bridgeLatestRef.current
+        if (
+          !current ||
+          !commands.some((c) => c.type === 'deleteCues' || c.type === 'replaceDocument')
+        )
+          return
+        const valid = new Set(next.document.cues.map((cue) => cue.id))
+        if (!current.activeId || !valid.has(current.activeId)) {
+          const first = next.document.cues[0]?.id ?? null
+          setSelection(first ? [first] : [], first)
+        } else {
+          const kept = [...current.selectedIds].filter((id) => valid.has(id))
+          if (kept.length !== current.selectedIds.size) setSelection(kept, current.activeId)
+        }
+      })
+    })
+
+  const executeAgentCommand = async (id: string) => {
+    // 部分菜单命令用 void api.apply(...) 派发编辑。工具需要等到 worker 确认这些写入。
+    const pending: Promise<unknown>[] = []
+    function track<T>(task: Promise<T>) {
+      pending.push(task)
+      return task
+    }
+    const commandApi: CommandApi = {
+      ...api,
+      apply: (commands, label) => track(applyAgentEdit(commands, label)),
+      undo: () => track(restoreHistory('undo', true)),
+      redo: () => track(restoreHistory('redo', true)),
+      selectLines: (ids) => flushSync(() => setSelection(ids, ids[0] ?? null)),
+    }
+    await flushSync(() => executeCommand(id, commandApi))
+    await Promise.all(pending)
+  }
+
   // AI Agent bridge：通过 ref 读取最新状态，长任务期间不取旧值；bridge 在 effect 中创建一次
   const agentBridgeRef = useRef<AgentBridge | null>(null)
   type BridgeLatest = {
-    core: CoreState | null
     selectedIds: Set<string>
     activeId: string | null
     videoMedia: MediaSource | null
@@ -4329,7 +4378,7 @@ export function App() {
     apply: (commands: CoreCommand[], label: string) => Promise<CoreState | null>
     undo: () => Promise<void>
     redo: () => Promise<void>
-    executeCommand: (id: string) => void
+    executeCommand: (id: string) => Promise<void>
     setSelection: (ids: string[], nextActive: string | null) => void
     setAutomationScripts: (entries: AutomationEntry[]) => void
     persistLocalAutomationScripts: (entries: AutomationEntry[]) => void
@@ -4346,9 +4395,8 @@ export function App() {
     setStatus: (message: string) => void
     beforeAgentMutation: () => Promise<void>
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     bridgeLatestRef.current = {
-      core,
       selectedIds: selectedSet,
       activeId,
       videoMedia,
@@ -4370,27 +4418,11 @@ export function App() {
       dialog,
       isCommandEnabled,
       isCommandChecked,
-      apply: async (commands, label) => {
-        const next = await apply(commands, label)
-        if (next) {
-          const current = bridgeLatestRef.current
-          if (current) current.core = next
-        }
-        return next
-      },
-      undo: () => api.undo(),
-      redo: () => api.redo(),
-      executeCommand: (id) => executeRef.current(id),
-      setSelection: (ids, nextActive) => {
-        setSelectedIds(new Set(ids))
-        setActiveId(nextActive)
-        anchorRef.current = nextActive
-        const current = bridgeLatestRef.current
-        if (current) {
-          current.selectedIds = new Set(ids)
-          current.activeId = nextActive
-        }
-      },
+      apply: applyAgentEdit,
+      undo: () => restoreHistory('undo', true),
+      redo: () => restoreHistory('redo', true),
+      executeCommand: executeAgentCommand,
+      setSelection: (ids, nextActive) => flushSync(() => setSelection(ids, nextActive)),
       setAutomationScripts: (entries) => {
         setAutomationScripts(entries as LoadedAutomationEntry[])
         const current = bridgeLatestRef.current
@@ -4466,7 +4498,7 @@ export function App() {
       return value
     }
     agentBridgeRef.current = createAppBridge({
-      getCore: () => latest().core,
+      getCore: () => coreStateRef.current,
       getSelectedIds: () => [...latest().selectedIds],
       getActiveId: () => latest().activeId,
       setSelection: (ids, nextActive) => latest().setSelection(ids, nextActive),
@@ -4513,8 +4545,9 @@ export function App() {
         return await handle.captureFrameCanvas(kind, timeMs)
       },
       beforeAgentMutation: () => latest().beforeAgentMutation(),
+      onFontsImported: refreshImportedFonts,
     })
-  }, [])
+  }, [refreshImportedFonts])
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -4529,8 +4562,8 @@ export function App() {
       // 焦点落在 tabindex=-1 的 aside 上）不派发主窗口快捷键，否则 Ctrl+C 会命中
       // Default 上下文的 edit/line/copy 把所选字幕行写进剪贴板
       if (
-        target.closest('.agent-sidebar, .agent-sash') ||
-        document.activeElement?.closest('.agent-sidebar, .agent-sash')
+        target.closest('.agent-sidebar, .mcp-sidebar, .agent-sash') ||
+        document.activeElement?.closest('.agent-sidebar, .mcp-sidebar, .agent-sash')
       )
         return
       // 编辑守卫只拦文本输入类（源码 wxTextCtrl 全消费）；range/checkbox/radio 在
@@ -4633,14 +4666,13 @@ export function App() {
           onCommand={executeCommand}
           isCommandEnabled={isCommandEnabled}
           isCommandChecked={isCommandChecked}
-          agentOpen={agentOpen}
-          onToggleAgent={() => {
-            setAgentOpen((open) => {
-              const next = !open
-              updateAgentUiState({ open: next })
-              return next
-            })
-          }}
+          agentOpen={sidebar === 'agent'}
+          onToggleAgent={() => showSidebar(sidebar === 'agent' ? null : 'agent')}
+          mcpOpen={sidebar === 'mcp'}
+          mcpStatus={mcpStatus}
+          mcpActivityStatus={mcpActivityStatus}
+          onToggleMcp={() => showSidebar(sidebar === 'mcp' ? null : 'mcp')}
+          agentActivityStatus={agentActivityStatus}
         />
       )}
       <div className="app-body" style={{ '--agent-width': `${agentWidth}px` } as CSSProperties}>
@@ -4914,14 +4946,16 @@ export function App() {
             onScrollRowChange={setGridScrollRow}
           />
         </div>
-        {agentOpen && (
+        {sidebar && (
           <>
             <div
               className="agent-sash"
               role="separator"
               tabIndex={-1}
               aria-orientation="vertical"
-              aria-label={tPlain('Agent sidebar resize sash')}
+              aria-label={tPlain(
+                sidebar === 'mcp' ? 'MCP sidebar resize sash' : 'Agent sidebar resize sash',
+              )}
               onPointerDown={(event) => {
                 if (event.button !== 0) return
                 agentSashDragRef.current = {
@@ -4958,22 +4992,23 @@ export function App() {
                 updateAgentUiState({ width: 420 })
               }}
             />
-            <div
-              className="agent-backdrop"
-              onClick={() => {
-                setAgentOpen(false)
-                updateAgentUiState({ open: false })
-              }}
-            />
+            <div className="agent-backdrop" onClick={() => showSidebar(null)} />
           </>
         )}
         <AgentSidebar
           bridgeRef={agentBridgeRef}
-          open={agentOpen}
-          onClose={() => {
-            setAgentOpen(false)
-            updateAgentUiState({ open: false })
-          }}
+          open={sidebar === 'agent'}
+          onClose={() => showSidebar(null)}
+          onActivityStatus={setAgentActivityStatus}
+        />
+        <McpSidebar
+          bridgeRef={agentBridgeRef}
+          open={sidebar === 'mcp'}
+          status={mcpStatus}
+          onStatus={setMcpStatus}
+          onActivityStatus={setMcpActivityStatus}
+          onOpen={() => showSidebar('mcp')}
+          onClose={() => showSidebar(null)}
         />
       </div>
       {logWindowOpen && <LogPanel onClose={() => setLogWindowOpen(false)} />}

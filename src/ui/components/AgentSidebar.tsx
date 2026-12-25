@@ -2,7 +2,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   ChevronRight,
-  Circle,
   Copy,
   FileText,
   History,
@@ -65,6 +64,7 @@ import {
   formatFullLogForCopy,
   formatMessageContentForCopy,
 } from '../agentCopyFormat'
+import type { AssistantActivityStatus } from '../assistantActivity'
 import {
   clipboardImageToPart,
   imageFilesFromClipboard,
@@ -73,19 +73,15 @@ import {
 } from '../clipboardImage'
 import { tPlain } from '../i18n'
 import { logError } from '../log'
+import { AgentQuestion, AgentTodo, useAgentQuestion } from './AgentInteraction'
 import { Markdown } from './Markdown'
 import { ModelManagerDialog } from './ModelManagerDialog'
 
 interface AgentSidebarProps {
   bridgeRef: RefObject<AgentBridge | null>
   onClose: () => void
+  onActivityStatus: (status: AssistantActivityStatus) => void
   open?: boolean
-}
-
-interface PendingQuestion {
-  question: string
-  options?: string[]
-  resolve: (answer: string) => void
 }
 
 function makeId(prefix: string): string {
@@ -183,7 +179,12 @@ const EXAMPLE_PROMPTS = [
   'Capture the current video frame with subtitles and check whether the subtitle text is readable.',
 ]
 
-export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarProps) {
+export function AgentSidebar({
+  bridgeRef,
+  onClose,
+  onActivityStatus,
+  open = true,
+}: AgentSidebarProps) {
   const [config, setConfig] = useState<AgentConfig>({ providers: [], models: [] })
   const [configLoaded, setConfigLoaded] = useState(false)
   const [modelId, setModelId] = useState(() => loadAgentUiState().modelId)
@@ -194,8 +195,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
   const [running, setRunning] = useState(false)
   const [composer, setComposer] = useState('')
   const [attachments, setAttachments] = useState<ImagePart[]>([])
-  const [pendingQuestion, setPendingQuestion] = useState<PendingQuestion | null>(null)
-  const [answerText, setAnswerText] = useState('')
+
   const [previewImage, setPreviewImage] = useState<ImagePart | null>(null)
   const [modelsOpen, setModelsOpen] = useState(false)
   const [sessions, setSessions] = useState<AgentSessionSummary[]>([])
@@ -212,6 +212,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
   const sessionRef = useRef<AgentSession>(createEmptySession())
   const sessionGenRef = useRef(0)
   const abortRef = useRef<AbortController | null>(null)
+  const { pendingQuestion, setPendingQuestion, askUserInteractive } = useAgentQuestion(abortRef)
   const scrollRef = useRef<HTMLDivElement | null>(null)
 
   // 初始加载：配置 + 历史会话列表 + 当前会话
@@ -377,30 +378,6 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
     return map
   }, [messages])
 
-  const askUserInteractive = useCallback(
-    (question: string, options?: string[], signal?: AbortSignal): Promise<string> => {
-      return new Promise<string>((resolve) => {
-        const effectiveSignal = signal ?? abortRef.current?.signal
-        let settled = false
-        const finish = (answer: string) => {
-          if (settled) return
-          settled = true
-          effectiveSignal?.removeEventListener('abort', onAbort)
-          setPendingQuestion((current) => (current && current.resolve === finish ? null : current))
-          resolve(answer)
-        }
-        const onAbort = () => finish(tPlain('(Task stopped by user)'))
-        if (effectiveSignal?.aborted) {
-          resolve(tPlain('(Task stopped by user)'))
-          return
-        }
-        effectiveSignal?.addEventListener('abort', onAbort, { once: true })
-        setPendingQuestion({ question, options, resolve: finish })
-      })
-    },
-    [],
-  )
-
   // 供 run_js 的 api.user.ask / api.todo.write 使用
   useEffect(() => {
     setAgentTodoHandler(async ({ items }) => {
@@ -490,15 +467,18 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
     if ((!text && pendingImages.length === 0) || running) return
     const bridge = bridgeRef.current
     if (!bridge) {
+      onActivityStatus('error')
       setError(tPlain('Agent bridge is not ready'))
       return
     }
     if (!currentModel || !currentProvider) {
+      onActivityStatus('error')
       setError(tPlain('Please configure and select a model first'))
       setModelsOpen(true)
       return
     }
     if (pendingImages.length > 0 && currentModel.supportsVision === false) {
+      onActivityStatus('error')
       setError(tPlain('The selected model does not support image input'))
       return
     }
@@ -523,6 +503,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
     }
     setError(null)
     setRunning(true)
+    onActivityStatus('running')
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -548,6 +529,13 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
       })
       if (generation !== sessionGenRef.current) return
       setMessages(result.messages)
+      onActivityStatus(
+        controller.signal.aborted || result.stopReason === 'cancelled'
+          ? 'interrupted'
+          : result.stopReason === 'error' || result.stopReason === 'max_steps'
+            ? 'error'
+            : 'completed',
+      )
       if (result.stopReason === 'error' || result.stopReason === 'max_steps') {
         setError(result.error ?? tPlain('Agent run failed'))
       } else if (result.stopReason === 'cancelled') {
@@ -556,6 +544,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
     } catch (caught) {
       if (generation !== sessionGenRef.current) return
       const message = caught instanceof Error ? caught.message : String(caught)
+      onActivityStatus(controller.signal.aborted ? 'interrupted' : 'error')
       setError(message)
       logError('agent', `Agent run failed: ${message}`)
     } finally {
@@ -572,6 +561,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
     sessionGenRef.current += 1
     abortRef.current?.abort()
     abortRef.current = null
+    onActivityStatus('idle')
     setRunning(false)
     const empty = createEmptySession()
     sessionRef.current = empty
@@ -596,6 +586,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
     const generation = ++sessionGenRef.current
     abortRef.current?.abort()
     abortRef.current = null
+    onActivityStatus('idle')
     setRunning(false)
     setPendingQuestion(null)
     const target = await loadAgentSession(id)
@@ -627,6 +618,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
       sessionGenRef.current += 1
       abortRef.current?.abort()
       abortRef.current = null
+      onActivityStatus('idle')
       setRunning(false)
       setPendingQuestion(null)
       const empty = createEmptySession()
@@ -958,25 +950,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
           </div>
         )}
 
-        {todos.length > 0 && (
-          <div className="agent-todo-card">
-            <strong>{tPlain('Todo')}</strong>
-            <ul>
-              {todos.map((item, index) => (
-                <li key={index} className={item.status ?? 'pending'}>
-                  {item.status === 'completed' ? (
-                    <CheckCircle2 size={13} />
-                  ) : item.status === 'in_progress' ? (
-                    <Loader2 size={13} className="spin" />
-                  ) : (
-                    <Circle size={13} />
-                  )}
-                  <span>{item.content}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
+        <AgentTodo todos={todos} />
 
         {renderMessageList(messages, toolResults)}
 
@@ -1002,50 +976,7 @@ export function AgentSidebar({ bridgeRef, onClose, open = true }: AgentSidebarPr
         </div>
       )}
 
-      {pendingQuestion && (
-        <div className="agent-question-card">
-          <div className="agent-card-title">
-            <strong>{tPlain('Agent asks')}</strong>
-          </div>
-          <p>{pendingQuestion.question}</p>
-          {pendingQuestion.options && pendingQuestion.options.length > 0 && (
-            <div className="agent-question-options">
-              {pendingQuestion.options.map((option) => (
-                <button
-                  key={option}
-                  className="dialog-button"
-                  onClick={() => {
-                    setAnswerText('')
-                    pendingQuestion.resolve(option)
-                  }}
-                >
-                  {option}
-                </button>
-              ))}
-            </div>
-          )}
-          <form
-            className="agent-question-form"
-            onSubmit={(event) => {
-              event.preventDefault()
-              const value = answerText.trim()
-              if (!value) return
-              setAnswerText('')
-              pendingQuestion.resolve(value)
-            }}
-          >
-            <input
-              value={answerText}
-              onChange={(event) => setAnswerText(event.target.value)}
-              placeholder={tPlain('Type your answer…')}
-              autoFocus
-            />
-            <button className="dialog-button primary" type="submit">
-              {tPlain('Send answer')}
-            </button>
-          </form>
-        </div>
-      )}
+      {pendingQuestion && <AgentQuestion pendingQuestion={pendingQuestion} />}
 
       <div className="agent-composer">
         {attachments.length > 0 && (

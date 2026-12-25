@@ -3,9 +3,12 @@
 interface SchemaLike {
   type?: string | string[]
   properties?: Record<string, SchemaLike>
+  additionalProperties?: boolean
   required?: string[]
   items?: SchemaLike
   enum?: unknown[]
+  minimum?: number
+  maximum?: number
 }
 
 function typeMatches(value: unknown, expected: string): boolean {
@@ -34,12 +37,27 @@ function validateNode(schema: SchemaLike, value: unknown, path: string, errors: 
     )
     return
   }
+  if (typeof value === 'number') {
+    if (schema.minimum !== undefined && value < schema.minimum) {
+      errors.push(`${path}: minimum ${schema.minimum}`)
+    }
+    if (schema.maximum !== undefined && value > schema.maximum) {
+      errors.push(`${path}: maximum ${schema.maximum}`)
+    }
+  }
   if (
     schema.type === 'object' ||
     (schema.properties && typeof value === 'object' && value !== null)
   ) {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) return
     const record = value as Record<string, unknown>
+    if (schema.additionalProperties === false) {
+      for (const key of Object.keys(record)) {
+        if (!Object.hasOwn(schema.properties ?? {}, key)) {
+          errors.push(`${path}.${key}: unknown property`)
+        }
+      }
+    }
     for (const key of schema.required ?? []) {
       if (!(key in record) || record[key] === undefined) {
         errors.push(`${path}.${key}: required`)

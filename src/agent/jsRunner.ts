@@ -2,7 +2,7 @@
  * run_js 执行器：直接在当前页面主上下文运行 async JS（不做 Worker/网络沙箱隔离），
  * 脚本可访问 window/document/fetch/XMLHttpRequest/WebSocket/EventSource/localStorage 等全部浏览器能力，
  * 可直接发送任意网络请求（支持浏览器支持的协议，受 CORS/混合内容/页面权限限制），
- * 并通过 api.* 调用全部 bridge API。超时与取消仅中断等待，无法终止同步阻塞代码。
+ * 任务结束后拒绝新的 api.* 调用，但无法中止页面代码或回滚已发起的操作。
  */
 import { callBridgeMethod, type AgentBridge } from './bridge'
 import type { JsRunResult } from './types'
@@ -119,6 +119,7 @@ export function runJsInPage(
     }, timeoutMs)
 
     const callRpc = (namespace: string, method: string, args: unknown[]): Promise<unknown> => {
+      if (settled) return Promise.reject(new Error('run_js 已结束，无法继续调用 api'))
       rpcCalls.push({ ns: namespace, method, argsSummary: summarizeRpcArgs(args) })
       return callBridgeMethod(bridge, namespace, method, args)
     }

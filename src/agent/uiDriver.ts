@@ -36,7 +36,7 @@ export function getRefElement(ref: string): Element | null {
 }
 
 function isExcluded(element: Element): boolean {
-  return Boolean(element.closest('.agent-sidebar, .agent-backdrop'))
+  return Boolean(element.closest('.agent-sidebar, .mcp-sidebar, .agent-backdrop'))
 }
 
 function isVisible(element: Element): boolean {

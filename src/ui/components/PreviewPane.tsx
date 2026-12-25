@@ -46,6 +46,7 @@ import { probeLocalFonts } from './dialogs'
 import { MenuPopup } from './MenuPopup'
 
 export interface PreviewCaptureHandle {
+  refreshFonts(): Promise<boolean>
   /** 复用视频栏现有截图管线生成原始分辨率画布；timeMs 与当前时间不同时临时寻址并恢复 */
   captureFrameCanvas(
     kind: 'full' | 'raw' | 'subs',
@@ -5115,7 +5116,14 @@ export function PreviewPane({
 
   useEffect(() => {
     if (!captureHandleRef) return
-    const handle: PreviewCaptureHandle = { captureFrameCanvas: captureFrameCanvasAt }
+    const handle: PreviewCaptureHandle = {
+      captureFrameCanvas: captureFrameCanvasAt,
+      async refreshFonts() {
+        if (!assRenderer) return false
+        await assRenderer.refreshFonts(exportAss(document))
+        return true
+      },
+    }
     captureHandleRef.current = handle
     return () => {
       if (captureHandleRef.current === handle) captureHandleRef.current = null

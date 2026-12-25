@@ -114,7 +114,10 @@ function inlineElementStyles(original: Element, clone: Element): void {
 
 /** 同步原/克隆树：内联样式、替换 canvas/video、回填表单值、移除侧栏与顶层元素 */
 function syncCloneTree(original: Element, clone: Element, removeTopLayer: boolean): void {
-  if (original instanceof HTMLElement && original.matches('.agent-sidebar, .agent-backdrop')) {
+  if (
+    original instanceof HTMLElement &&
+    original.matches('.agent-sidebar, .mcp-sidebar, .agent-backdrop')
+  ) {
     clone.remove()
     return
   }
@@ -257,7 +260,7 @@ export async function captureUi(options: UiCaptureOptions = {}): Promise<UiCaptu
     ...document.querySelectorAll('[popover]:popover-open'),
   ].filter(
     (element) =>
-      !element.matches('.agent-sidebar, .agent-sidebar *') &&
+      !element.closest('.agent-sidebar, .mcp-sidebar') &&
       !element.contains(target) &&
       isTopLayerVisible(element),
   )

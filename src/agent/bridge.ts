@@ -22,6 +22,12 @@ export interface SubtitleSelectionParams {
   offset?: number
 }
 
+export interface CommandListParams {
+  query?: string
+  offset?: number
+  limit?: number
+}
+
 export interface SubtitleSearchParams {
   find: string
   replaceWith?: string
@@ -259,7 +265,7 @@ export interface AgentBridge {
     saveToVfs(params: { path: string; format?: SubtitleFormat }): Promise<Record<string, unknown>>
   }
   commands: {
-    list(params?: { query?: string }): Promise<Record<string, unknown>>
+    list(params?: CommandListParams): Promise<Record<string, unknown>>
     run(params: { id: string }): Promise<Record<string, unknown>>
   }
   vfs: {
@@ -274,6 +280,11 @@ export interface AgentBridge {
     copy(params: VfsTransferParams): Promise<Record<string, unknown>>
     stat(params: VfsPathParams): Promise<Record<string, unknown>>
     exists(params: VfsPathParams): Promise<Record<string, unknown>>
+  }
+  fonts: {
+    import(
+      params: VfsPathParams,
+    ): Promise<{ ok: true; path: string; added: number; families: string[] }>
   }
   automation: {
     listScripts(): Promise<Record<string, unknown>[]>

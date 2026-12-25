@@ -44,6 +44,10 @@ export interface AssRenderer {
   renderAsync(timeMs: number, storageWidth: number, storageHeight: number): Promise<void>
   /** 立即应用 track（不防抖/不合流），完成后返回（headless 截图用） */
   applyTrackNow(content: string): Promise<void>
+  /** 导入后等待当前字幕引用的字体注册完成，再补绘当前帧。 */
+  refreshFonts(content: string): Promise<void>
+  /** 从离屏 worker 读取指定时刻的实际像素，避免读取尚未合成的空白画布。 */
+  captureInto(context: CanvasRenderingContext2D, timeMs: number): Promise<void>
   /** 把当前 libass canvas 合成到目标上下文（截图用：字幕层为透明底） */
   drawInto(context: CanvasRenderingContext2D, dx: number, dy: number, dw: number, dh: number): void
   destroy(): void
@@ -268,7 +272,8 @@ export async function createAssRenderer(
       // 系统字体字节直接预载（libass 按字体真名注册，fontselect 直接命中）；
       // availableFonts 仅留兜底：default font 懒加载，首个含 CJK 的字幕
       // 触发下载注册，避免每次启动固定拉 6MB
-      fonts: systemFonts,
+      // 离屏截图只有一次渲染机会，不能等缺字回调触发下一帧。
+      fonts: headless ? [...systemFonts, cjkFallbackFontUrl] : systemFonts,
       availableFonts: {
         'liberation sans': jassubDefaultFontUrl,
         // 键必须与 defaultFont 一致：libass 字形缺失时按 default family 请求，
@@ -321,14 +326,10 @@ export async function createAssRenderer(
 
   /** 增量注册 track 新引用的字体（打开文件/改样式名后触发），
    * 注册完成后补绘一帧让新字体立即生效 */
-  const syncSystemFonts = (content: string) => {
-    loadSystemFonts(collectFontNames(content))
-      .then((fonts) => {
-        if (!fonts.length || !instance?.renderer) return
-        return instance.renderer.addFonts(fonts)
-      })
-      .then(redrawLast)
-      .catch(() => {})
+  const syncSystemFonts = async (content: string): Promise<void> => {
+    const fonts = await loadSystemFonts(collectFontNames(content))
+    if (fonts.length && instance?.renderer) await instance.renderer.addFonts(fonts)
+    await redrawLast()
   }
 
   /** 换 track + 补绘一帧（不注册字体——拖拽中数值变化不引入新字体，首次加载走 flushTrack）。
@@ -347,7 +348,7 @@ export async function createAssRenderer(
     const content = stripBom(pendingTrack)
     pendingTrack = null
     // 先增量注册新引用的系统字体（异步），再换 track；字体就绪后补绘
-    syncSystemFonts(content)
+    void syncSystemFonts(content).catch(() => {})
     applyTrack(content)
   }
 
@@ -442,7 +443,19 @@ export async function createAssRenderer(
       flushRaf = 0
       pendingFlush = null
       pendingTrack = null
+      await syncSystemFonts(content)
       await applyTrack(stripBom(content))
+    },
+    refreshFonts: syncSystemFonts,
+    async captureInto(context, timeMs) {
+      if (!instance || !headless) throw new Error('离屏字幕渲染器不可用')
+      const { width, height } = context.canvas
+      // 脱离 DOM 的画布没有布局尺寸，必须显式传入截图尺寸。
+      await instance.resize(false, width, height)
+      // oxlint-disable-next-line eslint/no-underscore-dangle -- JASSUB 的 worker 像素读取接口
+      const frame = await instance.renderer._drawCapture(timeMs / 1000)
+      if (!frame) throw new Error('无法读取离屏字幕画面')
+      context.putImageData(new ImageData(frame.data, frame.width, frame.height), 0, 0)
     },
     render(timeMs, storageWidth, storageHeight) {
       void renderAsync(timeMs, storageWidth, storageHeight)

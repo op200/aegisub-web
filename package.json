@@ -1,6 +1,6 @@
 {
   "name": "aegisub-web",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -20,22 +20,22 @@
   },
   "dependencies": {
     "fengari": "^0.1.5",
-    "jassub": "^2.5.38",
-    "lucide-react": "^1.94.0",
+    "jassub": "^2.5.39",
+    "lucide-react": "^1.96.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "web-demuxer": "^4.0.0"
+    "web-demuxer": "^4.1.0"
   },
   "devDependencies": {
     "@playwright/test": "1.66.1",
     "@types/node": "^26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.1",
-    "oxfmt": "0.83.0",
-    "oxlint": "1.98.0",
+    "@vitejs/plugin-react": "6.4.0",
+    "oxfmt": "0.84.0",
+    "oxlint": "1.99.0",
     "typescript": "7.1.2",
-    "vite": "8.4.4",
+    "vite": "8.4.6",
     "vitest": "5.1.2"
   },
   "engines": {

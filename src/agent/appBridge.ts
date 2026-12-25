@@ -37,22 +37,25 @@ import {
   readAutomationScriptFile,
   writeLocalAutomationScript,
 } from '../storage/automationStore'
+import { FONT_EXTENSIONS, importFontFiles } from '../storage/fontStore'
 import {
+  basename,
   copyFile,
   deletePath,
   dirExists,
+  extname,
   fileExists,
   listDir,
   mkdir,
+  normalizePath,
   readBytes,
+  readFile,
   readTextFile,
   renamePath,
   stat as vfsStat,
   writeFile,
   writeTextFile,
 } from '../storage/vfs'
-import { COMMAND_REGISTRY } from '../ui/commandRegistry'
-import { COMMANDS } from '../ui/commands'
 import { logError, logInfo, logWarning } from '../ui/log'
 import type {
   AgentBridge,
@@ -79,6 +82,7 @@ import type {
   VfsWriteParams,
   VfsWriteTextParams,
 } from './bridge'
+import { getCommandHelp, isRunnableCommand, listCommands } from './commandQuery'
 import { normalizeCoreCommands, verifyUpdateCueCommands } from './commandValidation'
 import { encodeCanvasFrame, renderFrame } from './frameRenderer'
 import { helpGet } from './helpDocs'
@@ -119,7 +123,7 @@ export interface AppBridgeDeps {
   apply(commands: CoreCommand[], label: string): Promise<CoreState | null>
   undo(): Promise<void>
   redo(): Promise<void>
-  executeCommand(id: string): void
+  executeCommand(id: string): void | Promise<void>
   isCommandEnabled(id: string): boolean
   isCommandChecked(id: string): boolean
   getAutomationScripts(): AutomationEntry[]
@@ -155,6 +159,7 @@ export interface AppBridgeDeps {
   ): Promise<HTMLCanvasElement | null>
   /** Agent 修改字幕或 VFS 文件前的自动保存检查点（按原有自动保存间隔节流） */
   beforeAgentMutation(): Promise<void>
+  onFontsImported(): Promise<void>
 }
 
 // ---- 可注入的侧栏交互处理器（run_js 的 api.user.ask / api.todo.write 使用） ----
@@ -210,6 +215,13 @@ function fileNameFromPath(path: string): string {
   const normalized = path.replace(/\\/g, '/')
   const index = normalized.lastIndexOf('/')
   return index >= 0 ? normalized.slice(index + 1) : normalized
+}
+
+// 工具与 run_js 共用。路径缺失或归一化到根目录时不能执行写操作。
+function checkVfsWritePath(path: string): void {
+  if (typeof path !== 'string' || !path.startsWith('/') || normalizePath(path) === '/') {
+    throw new Error('VFS 写操作需要非根目录的绝对路径')
+  }
 }
 
 function summarizeAutomationEntry(entry: AutomationEntry): Record<string, unknown> {
@@ -424,7 +436,8 @@ export function createAppBridge(deps: AppBridgeDeps): AgentBridge {
     }
     const videoSize = deps.getVideoIntrinsicSize()
     let sourceCanvas: HTMLCanvasElement | null = null
-    if (deps.captureVideoFrame) {
+    // 未载入视频时预览画布隐藏，字幕截图按脚本分辨率离屏渲染。
+    if (media && deps.captureVideoFrame) {
       sourceCanvas = await deps.captureVideoFrame(kind, timeMs)
     }
     const result = sourceCanvas
@@ -930,45 +943,16 @@ export function createAppBridge(deps: AppBridgeDeps): AgentBridge {
     },
 
     commands: {
-      async list(params?: { query?: string }) {
-        const query = params?.query?.trim().toLowerCase()
-        const entries: Record<string, { label: string; enabled: boolean; checked: boolean }> = {}
-        let count = 0
-        for (const id of Object.keys(COMMAND_REGISTRY)) {
-          const label = COMMANDS[id]?.label ?? id
-          if (query && !`${id} ${label}`.toLowerCase().includes(query)) continue
-          entries[id] = {
-            label,
-            enabled: deps.isCommandEnabled(id),
-            checked: deps.isCommandChecked(id),
-          }
-          count += 1
-        }
-        for (const script of deps.getAutomationScripts()) {
-          for (const macro of script.macros) {
-            const label = `${script.name}: ${macro.name}`
-            if (query && !`${macro.id} ${label}`.toLowerCase().includes(query)) continue
-            entries[macro.id] = {
-              label,
-              enabled: script.stateId >= 0,
-              checked: false,
-            }
-            count += 1
-          }
-        }
-        return {
-          count,
-          ...(query ? { query } : {}),
-          commands: entries,
-        }
+      async list(params) {
+        return listCommands(deps, params)
       },
       async run(params: { id: string }) {
         if (!params.id) throw new Error('缺少命令 id')
-        const enabled = deps.isCommandEnabled(params.id)
-        if (!enabled) return { ok: false, id: params.id, error: '命令当前不可用（disabled）' }
+        if (!isRunnableCommand(deps, params.id)) {
+          return { ok: false, id: params.id, error: '命令未注册或未启用，请用 list_commands 查询' }
+        }
         await deps.beforeAgentMutation()
-        deps.executeCommand(params.id)
-        await sleep(30)
+        await deps.executeCommand(params.id)
         return { ok: true, id: params.id, dialog: deps.getDialog() }
       },
     },
@@ -1003,36 +987,46 @@ export function createAppBridge(deps: AppBridgeDeps): AgentBridge {
         }
       },
       async writeText(params: VfsWriteTextParams) {
+        checkVfsWritePath(params.path)
+        if (typeof params.content !== 'string') throw new Error('缺少文本 content')
         await deps.beforeAgentMutation()
-        await writeTextFile(params.path, params.content ?? '')
+        await writeTextFile(params.path, params.content)
         return {
           ok: true,
           path: params.path,
-          bytes: new TextEncoder().encode(params.content ?? '').length,
+          bytes: new TextEncoder().encode(params.content).length,
         }
       },
       async write(params: VfsWriteParams) {
-        const bytes = base64ToBytes(params.base64 ?? '')
+        checkVfsWritePath(params.path)
+        if (typeof params.base64 !== 'string') throw new Error('缺少二进制内容 base64')
+        const bytes = base64ToBytes(params.base64)
         await deps.beforeAgentMutation()
         await writeFile(params.path, bytes)
         return { ok: true, path: params.path, bytes: bytes.byteLength }
       },
       async delete(params: VfsPathParams) {
+        checkVfsWritePath(params.path)
         await deps.beforeAgentMutation()
         await deletePath(params.path)
         return { ok: true, path: params.path }
       },
       async mkdir(params: VfsPathParams) {
+        checkVfsWritePath(params.path)
         await deps.beforeAgentMutation()
         await mkdir(params.path)
         return { ok: true, path: params.path }
       },
       async rename(params: VfsTransferParams) {
+        checkVfsWritePath(params.from)
+        checkVfsWritePath(params.to)
         await deps.beforeAgentMutation()
         await renamePath(params.from, params.to)
         return { ok: true, from: params.from, to: params.to }
       },
       async copy(params: VfsTransferParams) {
+        checkVfsWritePath(params.from)
+        checkVfsWritePath(params.to)
         await deps.beforeAgentMutation()
         await copyFile(params.from, params.to)
         return { ok: true, from: params.from, to: params.to }
@@ -1056,6 +1050,26 @@ export function createAppBridge(deps: AppBridgeDeps): AgentBridge {
       },
     },
 
+    fonts: {
+      async import(params: VfsPathParams) {
+        if (typeof params?.path !== 'string' || !params.path.startsWith('/')) {
+          throw new Error('path 需要 VFS 绝对路径')
+        }
+        const path = normalizePath(params.path)
+        if (!FONT_EXTENSIONS.includes(extname(path).toLowerCase())) {
+          throw new Error('不支持的字体扩展名，支持 ' + FONT_EXTENSIONS.join('、'))
+        }
+        const blob = await readFile(path)
+        if (!blob) throw new Error('找不到字体文件 ' + path)
+        if (!blob.size) throw new Error('字体文件为空 ' + path)
+        const file = new File([blob], basename(path), { type: blob.type })
+        await deps.beforeAgentMutation()
+        const { added, families } = await importFontFiles([file], { validate: true })
+        if (added) await deps.onFontsImported()
+        return { ok: true, path, added, families }
+      },
+    },
+
     automation: {
       async listScripts() {
         return deps.getAutomationScripts().map(summarizeAutomationEntry)
@@ -1065,7 +1079,7 @@ export function createAppBridge(deps: AppBridgeDeps): AgentBridge {
         if (!path) throw new Error('缺少脚本路径 path')
         const existing = deps.getAutomationScripts().find((entry) => entry.key === path)
         if (existing)
-          return { ok: true, alreadyLoaded: true, ...summarizeAutomationEntry(existing) }
+          return { ok: !existing.error, alreadyLoaded: true, ...summarizeAutomationEntry(existing) }
         const code = await readAutomationScriptFile(path)
         if (code === null) throw new Error(`VFS 文件不存在: ${path}`)
         const filename = fileNameFromPath(path)
@@ -1751,7 +1765,12 @@ export function createAppBridge(deps: AppBridgeDeps): AgentBridge {
 
     help: {
       get(query) {
-        return helpGet(query)
+        const result = helpGet(query)
+        const topic = typeof query === 'string' ? query : query?.topic
+        if (topic && result && typeof result === 'object' && 'error' in result) {
+          return getCommandHelp(deps, topic) ?? result
+        }
+        return result
       },
     },
 
